@@ -35,8 +35,13 @@ func ParseProfile(raw []byte) (Profile, error) {
 
 // Env 让构建可测试地区分各平台。
 type Env struct {
-	GOOS          string // "android" 时才生成 override_android_vpn
+	GOOS          string // "android" 时才生成 override_android_vpn；"darwin"/"windows"/"linux" 启用桌面能力
 	IPv6Supported bool   // 平台是否能承载 IPv6（决定 TUN 是否带 v6 地址）
+	LogOutput     string // 桌面端写入的持久化日志文件路径（box.log）；移动端留空走内存环形缓冲
+}
+
+func (e Env) isDesktop() bool {
+	return e.GOOS != "" && e.GOOS != "android" && e.GOOS != "ios"
 }
 
 // AndroidEnv 是 Android 上的环境。
@@ -44,6 +49,11 @@ func AndroidEnv() Env { return Env{GOOS: "android", IPv6Supported: true} }
 
 // IOSEnv 是 iOS（Packet Tunnel 扩展）上的环境。
 func IOSEnv() Env { return Env{GOOS: "ios", IPv6Supported: true} }
+
+// DesktopEnv 是 macOS / Windows / Linux 桌面端环境；boxLogPath 非空时写入 log.output。
+func DesktopEnv(goos, boxLogPath string) Env {
+	return Env{GOOS: goos, IPv6Supported: true, LogOutput: boxLogPath}
+}
 
 // Build 产出运行配置 JSON 与警告。失败的错误以稳定前缀开头。
 func Build(profile Profile, o *options.Options, env Env) ([]byte, []string, error) {
@@ -53,7 +63,7 @@ func Build(profile Profile, o *options.Options, env Env) ([]byte, []string, erro
 	var warnings []string
 
 	c := &cfg.Config{
-		Log:          buildLog(o),
+		Log:          buildLog(o, env),
 		Inbounds:     buildInbounds(o, env),
 		Experimental: buildExperimental(o),
 	}

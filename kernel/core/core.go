@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/luuuuke88/clashmiao/kernel/engine"
@@ -30,19 +32,40 @@ type SetupOptions struct {
 	MemoryLimited bool
 }
 
+var (
+	workingDirMu sync.RWMutex
+	workingDir   string
+)
+
+func boxLogPath() string {
+	workingDirMu.RLock()
+	dir := workingDir
+	workingDirMu.RUnlock()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "box.log")
+}
+
 // Setup 必须在 NewEngine 之前调用（重复调用只是重新应用）。
 func Setup(o *SetupOptions) error {
 	if o == nil {
 		return errors.New("setup: nil options")
 	}
-	return engine.Setup(engine.SetupOptions{
+	if err := engine.Setup(engine.SetupOptions{
 		BasePath:      o.BasePath,
 		WorkingPath:   o.WorkingPath,
 		TempPath:      o.TempPath,
 		Debug:         o.Debug,
 		LogMaxLines:   int(o.LogMaxLines),
 		MemoryLimited: o.MemoryLimited,
-	})
+	}); err != nil {
+		return err
+	}
+	workingDirMu.Lock()
+	workingDir = o.WorkingPath
+	workingDirMu.Unlock()
+	return nil
 }
 
 // Version 返回 sing-box 版本串。

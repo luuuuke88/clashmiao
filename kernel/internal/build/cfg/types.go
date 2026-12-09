@@ -72,6 +72,7 @@ type Inbound struct {
 	Tag                    string   `json:"tag"`
 	Listen                 string   `json:"listen,omitempty"`
 	ListenPort             int      `json:"listen_port,omitempty"`
+	SetSystemProxy         bool     `json:"set_system_proxy,omitempty"`
 	Address                []string `json:"address,omitempty"`
 	MTU                    int      `json:"mtu,omitempty"`
 	AutoRoute              bool     `json:"auto_route,omitempty"`

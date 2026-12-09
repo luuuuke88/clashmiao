@@ -1,8 +1,12 @@
-//go:build !ios
+//go:build !ios && !android
 
 package core
 
-import "github.com/luuuuke88/clashmiao/kernel/internal/build"
+import (
+	"runtime"
 
-// platformEnv 是 BuildConfig 用的构建环境：Android 构建与主机测试都取 Android 环境（现状）。
-func platformEnv() build.Env { return build.AndroidEnv() }
+	"github.com/luuuuke88/clashmiao/kernel/internal/build"
+)
+
+// platformEnv 是 BuildConfig 用的构建环境：桌面与主机测试取 DesktopEnv。
+func platformEnv() build.Env { return build.DesktopEnv(runtime.GOOS, boxLogPath()) }

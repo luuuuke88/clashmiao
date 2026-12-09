@@ -2,6 +2,9 @@ package build_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -125,5 +128,98 @@ func TestIOSEnvOmitsAndroidOnlyKeys(t *testing.T) {
 	}
 	if err := gate.CheckConfig(ios); err != nil {
 		t.Fatalf("iOS 产物过不了 CheckConfig: %v", err)
+	}
+}
+
+func TestDesktopEnv(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "box.log")
+	env := build.DesktopEnv("darwin", logFile)
+	if env.GOOS != "darwin" || !env.IPv6Supported || env.LogOutput != logFile {
+		t.Fatalf("DesktopEnv = %+v, want GOOS=darwin IPv6Supported=true LogOutput=%q", env, logFile)
+	}
+	for _, mobile := range []build.Env{build.AndroidEnv(), build.IOSEnv()} {
+		if mobile.LogOutput != "" {
+			t.Fatalf("mobile env should not set LogOutput: %+v", mobile)
+		}
+	}
+}
+
+func TestMixedInboundSystemProxy(t *testing.T) {
+	hasSystemProxy := func(raw []byte) bool {
+		var c struct {
+			Inbounds []map[string]any `json:"inbounds"`
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		for _, inb := range c.Inbounds {
+			if inb["tag"] == build.TagMixedIn {
+				v, _ := inb["set_system_proxy"].(bool)
+				return v
+			}
+		}
+		t.Fatalf("missing %s inbound", build.TagMixedIn)
+		return false
+	}
+
+	o := options.Default()
+	o.SetSystemProxy = true
+	for _, desktopOS := range []string{"darwin", "windows", "linux"} {
+		raw, _, err := build.Build(profile(t), o, build.DesktopEnv(desktopOS, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasSystemProxy(raw) {
+			t.Errorf("%s desktop with SetSystemProxy=true must set mixed-in set_system_proxy=true", desktopOS)
+		}
+	}
+	for _, mobileEnv := range []build.Env{build.AndroidEnv(), build.IOSEnv()} {
+		raw, _, err := build.Build(profile(t), o, mobileEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasSystemProxy(raw) {
+			t.Errorf("mobile env %q must never emit set_system_proxy", mobileEnv.GOOS)
+		}
+	}
+
+	o.SetSystemProxy = false
+	raw, _, err := build.Build(profile(t), o, build.DesktopEnv(runtime.GOOS, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("set_system_proxy")) {
+		t.Errorf("SetSystemProxy=false must omit set_system_proxy:\n%s", raw)
+	}
+}
+
+func TestDesktopBuildConfig(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "box.log")
+	o := options.Default()
+	o.IPv6Mode = "prefer_ipv6"
+	o.SetSystemProxy = true
+	raw, _, err := build.Build(profile(t), o, build.DesktopEnv(runtime.GOOS, logFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("override_android_vpn")) {
+		t.Fatalf("desktop config must not contain override_android_vpn:\n%s", raw)
+	}
+	var c struct {
+		Log struct {
+			Output string `json:"output"`
+		} `json:"log"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Log.Output != logFile {
+		t.Fatalf("log.output = %q, want %q", c.Log.Output, logFile)
+	}
+	if vs := gate.CheckInvariants(raw, o, build.DesktopEnv(runtime.GOOS, logFile)); len(vs) != 0 {
+		t.Fatalf("desktop config invariant violations: %v", vs)
+	}
+	if err := gate.CheckConfig(raw); err != nil {
+		t.Fatalf("desktop config failed CheckConfig: %v", err)
 	}
 }

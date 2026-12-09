@@ -55,7 +55,14 @@ func buildInbounds(o *options.Options, env Env) []cfg.Inbound {
 			listen = "::"
 		}
 	}
-	inbounds = append(inbounds, cfg.Inbound{Type: "mixed", Tag: TagMixedIn, Listen: listen, ListenPort: o.MixedPort})
+	mixed := cfg.Inbound{
+		Type:           "mixed",
+		Tag:            TagMixedIn,
+		Listen:         listen,
+		ListenPort:     o.MixedPort,
+		SetSystemProxy: env.isDesktop() && o.SetSystemProxy,
+	}
+	inbounds = append(inbounds, mixed)
 
 	if o.LocalDNSPort != 0 {
 		inbounds = append(inbounds, cfg.Inbound{Type: "direct", Tag: TagDNSIn, Listen: listen, ListenPort: o.LocalDNSPort})

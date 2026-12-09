@@ -3,6 +3,7 @@ package core_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -33,7 +34,16 @@ func checkBuilt(t *testing.T, content, optsJSON string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vs := gate.CheckInvariants([]byte(content), o, build.AndroidEnv()); len(vs) != 0 {
+	var env build.Env
+	switch runtime.GOOS {
+	case "android":
+		env = build.AndroidEnv()
+	case "ios":
+		env = build.IOSEnv()
+	default:
+		env = build.DesktopEnv(runtime.GOOS, "")
+	}
+	if vs := gate.CheckInvariants([]byte(content), o, env); len(vs) != 0 {
 		t.Fatalf("不变量违规: %v", vs)
 	}
 	adapted, _, err := gate.HostAdapt([]byte(content), gate.AdaptOptions{})

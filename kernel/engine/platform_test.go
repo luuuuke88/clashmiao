@@ -9,13 +9,13 @@ import (
 	"github.com/sagernet/sing-box/experimental/libbox"
 )
 
-// libbox.PlatformInterface 的方法数随上游版本变化（v1.14.3 是 27 个），
-// 适配器必须全部实现；上游新增方法时这里与编译期断言一起失败，提醒我们逐个决定。
+// libbox.PlatformInterface 的方法数随上游版本变化（v1.14.8 是 26 个），
+// 适配器必须全部实现；上游新增或移除方法时这里与编译期断言一起失败，提醒我们逐个决定。
 func TestPlatformAdapterImplementsEveryLibboxMethod(t *testing.T) {
 	var _ libbox.PlatformInterface = (*platformAdapter)(nil)
 	want := reflect.TypeOf((*libbox.PlatformInterface)(nil)).Elem()
 	got := reflect.TypeOf(&platformAdapter{})
-	if want.NumMethod() != 27 {
+	if want.NumMethod() != 26 {
 		t.Fatalf("libbox.PlatformInterface has %d methods; review the new ones and update the adapter + this number", want.NumMethod())
 	}
 	for i := 0; i < want.NumMethod(); i++ {

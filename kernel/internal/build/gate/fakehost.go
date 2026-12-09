@@ -23,7 +23,6 @@ func (h *FakeHost) OpenTun(string) (int32, error) {
 	return -1, errors.New("gate: host has no TUN")
 }
 func (h *FakeHost) Protect(int32) error { return nil }
-func (h *FakeHost) UseProcFS() bool     { return false }
 func (h *FakeHost) FindOwner(int32, string, int32, string, int32) (string, error) {
 	return `{"uid":0,"packages":[]}`, nil
 }

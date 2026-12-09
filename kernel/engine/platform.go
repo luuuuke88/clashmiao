@@ -17,7 +17,6 @@ type Platform interface {
 	OpenTun(specJSON string) (int32, error)
 	// Protect 把出口 socket 标记成「不走 VPN」（VpnService.protect）。
 	Protect(fd int32) error
-	UseProcFS() bool
 	// FindOwner 返回 JSON {"uid":N,"packages":[...]}。
 	FindOwner(protocol int32, srcAddr string, srcPort int32, dstAddr string, dstPort int32) (string, error)
 	StartInterfaceMonitor(l InterfaceListener) error
@@ -170,8 +169,6 @@ func (p *platformAdapter) OpenTun(options libbox.TunOptions) (int32, error) {
 	}
 	return fd, nil
 }
-
-func (p *platformAdapter) UseProcFS() bool { return p.host.UseProcFS() }
 
 // ---- 连接归属 ----
 

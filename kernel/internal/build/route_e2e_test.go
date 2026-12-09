@@ -1,5 +1,3 @@
-//go:build !race
-
 // 真流量测试：每条断言都查请求记录（目标、假节点、DNS），不只看 HTTP 200。
 // 配置里有 urltest 组，在 -race 下会撞上游的数据竞争（见 tools/kernel/gotest.sh），所以放在 !race 文件里。
 

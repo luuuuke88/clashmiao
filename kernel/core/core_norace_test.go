@@ -1,5 +1,3 @@
-//go:build !race
-
 package core_test
 
 import (

@@ -1,5 +1,3 @@
-//go:build !race
-
 // 出站装配的真流量测试：配置经 HostAdapt 副本真启动，断言实际走过的路径。
 // 配置里有 urltest 组，在 -race 下会撞上游的数据竞争（见 tools/kernel/gotest.sh），所以放在 !race 文件里。
 

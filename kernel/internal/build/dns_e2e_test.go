@@ -1,5 +1,3 @@
-//go:build !race
-
 // 真查询的 DNS 测试：配置经 HostAdapt 副本真启动，查询经 mixed-in 被 hijack-dns 接管后走真实的 DNS 规则。
 // 配置里有 urltest 组，在 -race 下会撞上游的数据竞争（见 tools/kernel/gotest.sh），所以放在 !race 文件里。
 

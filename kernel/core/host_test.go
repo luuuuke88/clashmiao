@@ -31,7 +31,6 @@ func newTestHost() *testHost {
 
 func (h *testHost) OpenTun(string) (int32, error) { return -1, errors.New("test host has no TUN") }
 func (h *testHost) Protect(int32) error           { return nil }
-func (h *testHost) UseProcFS() bool               { return false }
 func (h *testHost) FindOwner(int32, string, int32, string, int32) (string, error) {
 	return `{"uid":0,"packages":[]}`, nil
 }

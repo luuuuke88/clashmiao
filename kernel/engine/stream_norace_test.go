@@ -1,5 +1,3 @@
-//go:build !race
-
 // 这些测试要真起带 urltest 组的配置，在 -race 下会撞上游的数据竞争（见 tools/kernel/gotest.sh），
 // 所以放在 !race 文件里，由 gotest.sh 的第二遍运行。
 

@@ -62,8 +62,6 @@ public final class KernelPlatformBridge: NSObject, CorePlatformProtocol, CoreEng
     /// 扩展自己的 socket 本来就不走隧道，不需要保护。
     public func protect(_ fd: Int32) throws {}
 
-    public func useProcFS() -> Bool { false }
-
     public func findOwner(_ protocol: Int32, srcAddr: String?, srcPort: Int32,
                           dstAddr: String?, dstPort: Int32, error: NSErrorPointer) -> String {
         error?.pointee = NSError(domain: "ClashMiaoTunnel", code: 5,

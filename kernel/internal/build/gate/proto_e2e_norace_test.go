@@ -1,5 +1,3 @@
-//go:build !race
-
 // 各代理协议的真流量测试：分享链接 → Parse → Build → 适配 → 真启动，经 mixed-in 发请求，
 // 由测试进程里的真协议服务端（e2e.ProtoServer）接住，再转给记录用的假出口。
 // 覆盖 shadowsocks / vmess / trojan / hysteria2 / tuic（VLESS、WireGuard 在别处有各自的端到端测试）。

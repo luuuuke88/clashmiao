@@ -30,8 +30,6 @@ abstract class CorePlatform : Platform {
 
     // ===== 固定答案：不可子类改 ==========================================
 
-    final override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-
     final override fun clearDNSCache() {
         // no-op：内核自己的 DNS 缓存由配置里的缓存选项管
     }

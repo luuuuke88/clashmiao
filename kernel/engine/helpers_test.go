@@ -117,7 +117,6 @@ func (f *fakeHost) OpenTun(spec string) (int32, error) {
 	return int32(fds[0]), nil
 }
 func (f *fakeHost) Protect(int32) error { f.protectCalls.Add(1); return nil }
-func (f *fakeHost) UseProcFS() bool     { return false }
 func (f *fakeHost) FindOwner(int32, string, int32, string, int32) (string, error) {
 	return `{"uid":10001,"packages":["com.example.app"]}`, nil
 }

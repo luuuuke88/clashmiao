@@ -1,5 +1,3 @@
-//go:build !race
-
 // WARP 真流量验证（spec §5.2.2）：测试进程里再起一个 sing-box 实例当假 WARP 对端（WireGuard 端点），
 // 再起假节点（本地 SOCKS 上游，带 UDP ASSOCIATE），被测配置的适配副本经 engine 真起。
 // 每条断言都查请求记录：隧道里的每个目标都会记在 exit 节点的 Log 里，节点收到的 UDP 记在 node 的 Log 里。

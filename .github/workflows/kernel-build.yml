@@ -47,7 +47,7 @@ jobs:
           mkdir -p ios/Frameworks
           unzip -q -o "$RUNNER_TEMP/kernel/Libcore.xcframework.zip" -d ios/Frameworks/
           flutter pub get
-          flutter build ios --config-only --debug --no-codesign --no-tree-shake-icons
+          flutter build ios --simulator --config-only --debug --no-codesign --no-tree-shake-icons
           (cd ios && pod install)
           SIM_ID="$(xcrun simctl list devices available iPhone | grep -oE '[0-9A-F-]{36}' | head -n 1)"
           [ -n "$SIM_ID" ] || { echo "::error::未找到可用 iPhone 模拟器"; exit 1; }
@@ -115,10 +115,10 @@ jobs:
               in_cfg = os.path.join(d, "in.json")
               out_cfg = os.path.join(d, "out.json")
               with open(in_cfg, "w", encoding="utf-8") as fp:
-                  fp.write('{"outbounds":[{"type":"direct","tag":"direct"}]}')
+                  fp.write('{"outbounds":[{"type":"shadowsocks","tag":"node-1","server":"127.0.0.1","server_port":8388,"method":"aes-128-gcm","password":"x"}]}')
               err = take(lib.parse(out_cfg.encode(), in_cfg.encode(), 0))
               assert err == "", f"parse failed: {err}"
-              cfg = take(lib.generateConfig(in_cfg.encode()))
+              cfg = take(lib.generateConfig(out_cfg.encode()))
               assert not cfg.startswith("error"), f"generateConfig failed: {cfg}"
               print("libcore.so FFI smoke OK")
           PY

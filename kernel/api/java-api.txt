@@ -54,7 +54,6 @@ final class com.clashmiao.libcore.core.Core$proxyPlatform implements go.Seq$Prox
   public native void protect(int) throws java.lang.Exception;
   public native void startInterfaceMonitor(com.clashmiao.libcore.core.InterfaceListener) throws java.lang.Exception;
   public native void stopInterfaceMonitor() throws java.lang.Exception;
-  public native boolean useProcFS();
   public native void writeLog(java.lang.String);
 }
 Compiled from "Core.java"
@@ -152,7 +151,6 @@ public interface com.clashmiao.libcore.core.Platform {
   public abstract void protect(int) throws java.lang.Exception;
   public abstract void startInterfaceMonitor(com.clashmiao.libcore.core.InterfaceListener) throws java.lang.Exception;
   public abstract void stopInterfaceMonitor() throws java.lang.Exception;
-  public abstract boolean useProcFS();
   public abstract void writeLog(java.lang.String);
 }
 Compiled from "SetupOptions.java"

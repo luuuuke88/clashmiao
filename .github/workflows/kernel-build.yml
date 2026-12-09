@@ -1,0 +1,179 @@
+name: Kernel build
+
+# 在同一 commit SHA 上构建并校验五端 libcore 候选产物（供发布单一不可变 LIBCORE_TAG）。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'kernel/**'
+      - 'tools/kernel/**'
+      - '.github/workflows/kernel-build.yml'
+
+env:
+  FLUTTER_VERSION: '3.47.7'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-android-build
+      - name: Build Android libcore.aar (with 16KB & Java API gates)
+        run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-android
+          path: |
+            ${{ runner.temp }}/kernel/libcore.aar
+            ${{ runner.temp }}/kernel/libcore.aar.sha256
+          if-no-files-found: error
+
+  apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apple platform gate self-tests
+        run: bash tools/kernel/build-apple.test.sh
+      - name: Build Libcore.xcframework (with shallow & Info.plist gates)
+        run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-apple.sh
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install candidate Libcore.xcframework & verify RunnerTests on Simulator
+        run: |
+          rm -rf ios/Frameworks/Libcore.xcframework
+          mkdir -p ios/Frameworks
+          unzip -q -o "$RUNNER_TEMP/kernel/Libcore.xcframework.zip" -d ios/Frameworks/
+          flutter pub get
+          flutter build ios --config-only --debug --no-codesign --no-tree-shake-icons
+          (cd ios && pod install)
+          SIM_ID="$(xcrun simctl list devices available iPhone | grep -oE '[0-9A-F-]{36}' | head -n 1)"
+          [ -n "$SIM_ID" ] || { echo "::error::未找到可用 iPhone 模拟器"; exit 1; }
+          xcodebuild test \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-apple
+          path: |
+            ${{ runner.temp }}/kernel/Libcore.xcframework.zip
+            ${{ runner.temp }}/kernel/Libcore.xcframework.zip.sha256
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macOS universal libcore.dylib
+        run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-macos
+          path: |
+            ${{ runner.temp }}/kernel/libcore.dylib
+            ${{ runner.temp }}/kernel/libcore.dylib.sha256
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux amd64 libcore.so
+        run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh linux
+      - name: Smoke test candidate libcore.so via ctypes FFI
+        run: |
+          python3 - <<'PY'
+          import ctypes, os, tempfile
+
+          lib_path = os.path.join(os.environ["RUNNER_TEMP"], "kernel", "libcore.so")
+          lib = ctypes.CDLL(lib_path)
+          for fn, argtypes, restype in [
+              ("setup", [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_longlong, ctypes.c_ubyte], ctypes.c_void_p),
+              ("parse", [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ubyte], ctypes.c_void_p),
+              ("generateConfig", [ctypes.c_char_p], ctypes.c_void_p),
+              ("freeString", [ctypes.c_void_p], None),
+          ]:
+              f = getattr(lib, fn)
+              f.argtypes = argtypes
+              f.restype = restype
+
+          def take(ptr):
+              try:
+                  return ctypes.string_at(ptr).decode("utf-8") if ptr else ""
+              finally:
+                  if ptr:
+                      lib.freeString(ptr)
+
+          with tempfile.TemporaryDirectory() as d:
+              err = take(lib.setup(d.encode(), d.encode(), d.encode(), 0, 0))
+              assert err == "", f"setup failed: {err}"
+              in_cfg = os.path.join(d, "in.json")
+              out_cfg = os.path.join(d, "out.json")
+              with open(in_cfg, "w", encoding="utf-8") as fp:
+                  fp.write('{"outbounds":[{"type":"direct","tag":"direct"}]}')
+              err = take(lib.parse(out_cfg.encode(), in_cfg.encode(), 0))
+              assert err == "", f"parse failed: {err}"
+              cfg = take(lib.generateConfig(in_cfg.encode()))
+              assert not cfg.startswith("error"), f"generateConfig failed: {cfg}"
+              print("libcore.so FFI smoke OK")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-linux
+          path: |
+            ${{ runner.temp }}/kernel/libcore.so
+            ${{ runner.temp }}/kernel/libcore.so.sha256
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: kernel/go.sum
+      - name: Build Windows amd64 libcore.dll
+        shell: bash
+        run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-windows
+          path: |
+            ${{ runner.temp }}/kernel/libcore.dll
+            ${{ runner.temp }}/kernel/libcore.dll.sha256
+          if-no-files-found: error
+
+  bundle:
+    runs-on: ubuntu-latest
+    needs: [android, apple, macos, linux, windows]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate and verify SHA256SUMS
+        working-directory: dist
+        run: |
+          for f in libcore.aar Libcore.xcframework.zip libcore.dylib libcore.dll libcore.so; do
+            test -s "$f" || { echo "::error::缺少产物 $f"; exit 1; }
+          done
+          sha256sum libcore.aar Libcore.xcframework.zip libcore.dylib libcore.dll libcore.so | LC_ALL=C sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libcore-bundle
+          path: |
+            dist/libcore.aar
+            dist/Libcore.xcframework.zip
+            dist/libcore.dylib
+            dist/libcore.dll
+            dist/libcore.so
+            dist/SHA256SUMS
+          if-no-files-found: error

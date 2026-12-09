@@ -1,3 +1,5 @@
+﻿# 仅用于 sing-box 1.8.9 回滚构建（已冻结归档）。
+# 1.14+ 桌面构建（含 Windows）请使用：tools/kernel/build-desktop.sh windows
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

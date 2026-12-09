@@ -58,7 +58,7 @@ TUN 隧道的必要授权。
 
 ### macOS
 
-系统要求：macOS 12（Monterey）或更高。
+系统要求：macOS 13（Ventura）或更高。
 
 安装包**未经 Apple 公证**（需要付费开发者账号），首次打开会被 Gatekeeper 拦下，
 提示"无法验证开发者"。通过方式：
@@ -119,7 +119,12 @@ bin/fetch-libcore.sh ios      # 单独拉 iOS xcframework
 - `windows/libs/libcore.dll`
 - `linux/libs/libcore.so`
 
-CI 同样走这个脚本（`ANDROID_LIBCORE_TAG`、`IOS_LIBCORE_TAG` 与 `LIBCORE_TAG` 分别指定 Android、iOS 与桌面的 tag）。本地改了 `kernel/` 后重编 iOS 内核：`tools/kernel/build-apple.sh`（macOS + Xcode）。升级 sing-box 版本时另起一个 tag 上传新二进制。
+CI 同样走这个脚本（`LIBCORE_TAG` 统一指定五端同一个 release tag）。本地改了 `kernel/` 后可按平台重编内核：
+- iOS：`tools/kernel/build-apple.sh`（macOS + Xcode）
+- Android：`tools/kernel/build-android.sh`
+- 桌面（macOS / Linux / Windows）：`tools/kernel/build-desktop.sh <macos|linux|windows>`
+
+升级 sing-box 版本时另起一个不可变 tag 上传五端新二进制与 `SHA256SUMS`。
 
 #### 构建与验证 Android 内核（`kernel/`）
 

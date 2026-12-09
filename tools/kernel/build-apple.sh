@@ -112,6 +112,18 @@ check_xcframework() {
     # iOS 只认浅层 bundle：二进制与 Info.plist 必须在根上，不能有 Versions / 符号链接
     [ -f "$bin" ] && [ ! -L "$bin" ] || die "${slice}：根上没有二进制（或是符号链接）"
     [ -f "$fw/Info.plist" ] && [ ! -e "$fw/Versions" ] || die "${slice}：不是浅层 bundle"
+    # 生产端必须写出并校验完整的 shallow framework Info.plist 元数据
+    local k val
+    for k in CFBundleDevelopmentRegion CFBundleExecutable CFBundleIdentifier CFBundleInfoDictionaryVersion CFBundleName CFBundlePackageType CFBundleShortVersionString CFBundleVersion MinimumOSVersion; do
+      val="$(plutil -extract "$k" raw "$fw/Info.plist" 2>/dev/null || true)"
+      [ -n "$val" ] || die "${slice}：Info.plist 缺少必填字段 ${k}"
+    done
+    [ "$(plutil -extract CFBundleExecutable raw "$fw/Info.plist" 2>/dev/null || true)" = "${FRAMEWORK}" ] \
+      || die "${slice}：CFBundleExecutable 不是 ${FRAMEWORK}"
+    [ "$(plutil -extract CFBundlePackageType raw "$fw/Info.plist" 2>/dev/null || true)" = "FMWK" ] \
+      || die "${slice}：CFBundlePackageType 不是 FMWK"
+    [ "$(plutil -extract MinimumOSVersion raw "$fw/Info.plist" 2>/dev/null || true)" = "${IOS_MIN}" ] \
+      || die "${slice}：MinimumOSVersion 不是 ${IOS_MIN}"
     # gomobile 会自动追加平台标签：设备切片 ios，模拟器切片 ios,iossimulator。
     # 平台以清单为准（上面已核对清单恰好是设备 + 模拟器），再用 Mach-O 的 LC_BUILD_VERSION 核对每个目标文件
     if ! variant="$(plutil -extract "AvailableLibraries" json -o - "$plist" | tr '}' '\n' | grep -F "\"LibraryIdentifier\":\"${slice}\"" | grep -o '"SupportedPlatformVariant":"[a-z]*"')"; then variant=""; fi
@@ -223,22 +235,53 @@ gomobile bind -v \
   -o "$WORK/out/${FRAMEWORK}.xcframework" \
   "$BIND_PKG" >"$WORK/bind.log" 2>&1 || { tail -40 "$WORK/bind.log" >&2; die "gomobile bind 失败"; }
 
+# 写入浅层 iOS framework 的标准 Info.plist 元数据（由构建生产端直接保证完整性）。
+write_framework_info_plist() {
+  local plist="$1" ver="${SINGBOX_VERSION#v}"
+  cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>${FRAMEWORK}</string>
+	<key>CFBundleIdentifier</key>
+	<string>ios.libcore.clashmiao</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>${FRAMEWORK}</string>
+	<key>CFBundlePackageType</key>
+	<string>FMWK</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${ver}</string>
+	<key>CFBundleVersion</key>
+	<string>${ver}</string>
+	<key>MinimumOSVersion</key>
+	<string>${IOS_MIN}</string>
+</dict>
+</plist>
+PLIST
+}
+
 # ---------------------------------------------------------------- 拍平
 # gomobile 产出的是 macOS 式的版本化 bundle（Versions/A + 符号链接），iOS 只认浅层 bundle：
 # 把 Versions/Current 下的内容搬到顶层、Info.plist 放到根上，删掉 Versions 与符号链接。
 flatten_framework() {
   local fw="$1" cur
-  [ -d "$fw/Versions" ] || return 0
-  cur="$fw/Versions/A"
-  [ -d "$cur" ] || die "$(basename "$(dirname "$fw")")：找不到 Versions/A"
-  local item
-  for item in Headers Modules "${FRAMEWORK}"; do
-    rm -f "$fw/$item"
-    mv "$cur/$item" "$fw/$item" || die "拍平失败：${item}"
-  done
-  [ -f "$cur/Resources/Info.plist" ] || die "$(basename "$(dirname "$fw")")：缺少 Resources/Info.plist"
-  mv "$cur/Resources/Info.plist" "$fw/Info.plist"
-  rm -rf "$fw/Versions" "$fw/Resources"
+  if [ -d "$fw/Versions" ]; then
+    cur="$fw/Versions/A"
+    [ -d "$cur" ] || die "$(basename "$(dirname "$fw")")：找不到 Versions/A"
+    local item
+    for item in Headers Modules "${FRAMEWORK}"; do
+      rm -f "$fw/$item"
+      mv "$cur/$item" "$fw/$item" || die "拍平失败：${item}"
+    done
+    rm -rf "$fw/Versions" "$fw/Resources"
+  fi
+  write_framework_info_plist "$fw/Info.plist"
   [ ! -L "$fw/${FRAMEWORK}" ] && [ -f "$fw/${FRAMEWORK}" ] && [ -f "$fw/Info.plist" ] || die "拍平后的结构不对：${fw}"
 }
 for fw in "$WORK/out/${FRAMEWORK}.xcframework"/*/"${FRAMEWORK}.framework"; do

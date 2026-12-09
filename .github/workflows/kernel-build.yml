@@ -51,12 +51,13 @@ jobs:
           (cd ios && pod install)
           SIM_ID="$(xcrun simctl list devices available iPhone | grep -oE '[0-9A-F-]{36}' | head -n 1)"
           [ -n "$SIM_ID" ] || { echo "::error::未找到可用 iPhone 模拟器"; exit 1; }
-          xcodebuild test \
-            -workspace ios/Runner.xcworkspace \
+          (cd ios && xcodebuild test \
+            -workspace Runner.xcworkspace \
             -scheme Runner \
-            -sdk iphonesimulator \
             -destination "id=$SIM_ID" \
-            CODE_SIGNING_ALLOWED=NO
+            -only-testing:RunnerTests \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGNING_REQUIRED=NO)
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-apple

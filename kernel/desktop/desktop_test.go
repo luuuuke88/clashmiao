@@ -223,3 +223,37 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestDesktopRuntimeAnyTLSAndEndpointsOfflineCompile(t *testing.T) {
+	dir := t.TempDir()
+	r := newDesktopRuntime("darwin", nil, nil)
+	if err := r.Setup(filepath.Join(dir, "base"), filepath.Join(dir, "work"), filepath.Join(dir, "temp"), 0, false); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	rawSub := filepath.Join(dir, "sub.json")
+	profilePath := filepath.Join(dir, "profile.json")
+	// 覆盖 sing-box 1.14.8 的 anytls 出站与 WireGuard endpoints 联合订阅离线解析。
+	subJSON := `{
+	  "outbounds": [
+	    {"type": "anytls", "tag": "any-jp", "server": "jp.example.com", "server_port": 443, "password": "pw", "tls": {"enabled": true, "server_name": "jp.example.com"}}
+	  ],
+	  "endpoints": [
+	    {"type": "wireguard", "tag": "wg-hk", "address": ["10.0.0.2/32"], "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "peers": [{"address": "hk.example.com", "port": 51820, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", "allowed_ips": ["0.0.0.0/0"]}]}
+	  ]
+	}`
+	if err := os.WriteFile(rawSub, []byte(subJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Parse(profilePath, rawSub, false); err != nil {
+		t.Fatalf("Parse(anytls+endpoints): %v", err)
+	}
+	gen, err := r.GenerateConfig(profilePath)
+	if err != nil {
+		t.Fatalf("GenerateConfig(anytls+endpoints): %v", err)
+	}
+	for _, want := range []string{`"any-jp"`, `"wg-hk"`, `"select"`, `"auto"`, `"anytls"`, `"wireguard"`} {
+		if !strings.Contains(gen, want) {
+			t.Errorf("GenerateConfig missing %s:\n%s", want, gen)
+		}
+	}
+}

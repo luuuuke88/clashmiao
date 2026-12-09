@@ -130,4 +130,34 @@ void main() {
     final compiler = container.read(runtimeConfigCompilerProvider);
     expect(compiler, isNotNull);
   });
+
+  test('anytls 与 WireGuard endpoints 编译结果能正确解析出分组与节点类型', () async {
+    final compiledAnyTLSAndWG = jsonEncode({
+      'outbounds': [
+        {
+          'type': 'selector',
+          'tag': 'select',
+          'outbounds': ['auto', 'any-jp', 'wg-hk'],
+          'default': 'auto',
+        },
+        {
+          'type': 'urltest',
+          'tag': 'auto',
+          'outbounds': ['any-jp', 'wg-hk'],
+        },
+        {'type': 'anytls', 'tag': 'any-jp'},
+      ],
+      'endpoints': [
+        {'type': 'wireguard', 'tag': 'wg-hk'},
+      ],
+    });
+    final groups = await loadOfflineGroups(
+      path,
+      compile: (_) async => compiledAnyTLSAndWG,
+    );
+    expect(groups.map((g) => g.tag), ['select', 'auto']);
+    final selectItems = {for (final i in groups.first.items) i.tag: i.type};
+    expect(selectItems['any-jp'], 'anytls');
+    expect(selectItems['wg-hk'], 'wireguard');
+  });
 }

@@ -63,15 +63,24 @@ fi
 
 if have 'ClashMiao-macOS-*'; then
   cat <<'EOF'
-**macOS**（universal，Intel 与 Apple Silicon 都能原生运行）
+**macOS**（universal，macOS 13.0+，Intel 与 Apple Silicon 都能原生运行）
 
 下载 `ClashMiao-macOS-universal-*.dmg`。
 
+EOF
+  if [ "${MACOS_NOTARIZED:-false}" = "true" ]; then
+    cat <<'EOF'
+> ✅ 安装包已通过 Apple 公证与装订，可直接双击打开。
+
+EOF
+  else
+    cat <<'EOF'
 > ⚠️ 安装包**未经 Apple 公证**，首次打开会被 Gatekeeper 拦下，提示"无法验证
 > 开发者"。通过方式：在「访达」里**右键点击** ClashMiao.app → 选择「打开」→
 > 弹窗里再点一次「打开」。之后就能正常双击启动。
 
 EOF
+  fi
 fi
 
 if have 'ClashMiao-Windows-*'; then
@@ -81,10 +90,19 @@ if have 'ClashMiao-Windows-*'; then
 - `ClashMiao-Windows-x64-*-Setup.exe` —— 安装版
 - `ClashMiao-Windows-x64-*.zip` —— 免安装版，解开就能跑
 
+EOF
+  if [ "${WINDOWS_SIGNED:-false}" = "true" ]; then
+    cat <<'EOF'
+> ✅ 安装包已通过代码签名。
+
+EOF
+  else
+    cat <<'EOF'
 > ⚠️ 安装包**未经代码签名**，SmartScreen 会弹「Windows 已保护你的电脑」。
 > 通过方式：点「更多信息」→「仍要运行」。
 
 EOF
+  fi
 fi
 
 if have 'ClashMiao-Linux-*'; then

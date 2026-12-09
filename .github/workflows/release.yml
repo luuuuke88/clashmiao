@@ -31,56 +31,11 @@ env:
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
-  report-start:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Prepare release-status branch
-        run: |
-          git fetch origin release-status || true
-          if git show-ref --verify --quiet refs/remotes/origin/release-status; then
-            git checkout -B release-status origin/release-status
-          else
-            git checkout --orphan release-status
-            git rm -rf . >/dev/null 2>&1 || true
-          fi
-      - name: Write release start status
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          report = {
-              "status": "started",
-              "tag": os.environ["RELEASE_TAG"],
-              "sha": os.environ["GITHUB_SHA"],
-              "run_id": os.environ["GITHUB_RUN_ID"],
-              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
-              "updated_at": datetime.now(timezone.utc).isoformat(),
-              "jobs": {},
-              "artifacts": [],
-          }
-
-          out_dir = Path(".release-status")
-          out_dir.mkdir(parents=True, exist_ok=True)
-          (out_dir / f"{os.environ['RELEASE_TAG']}.json").write_text(
-              json.dumps(report, indent=2, sort_keys=True) + "\n",
-              encoding="utf-8",
-          )
-          PY
-      - name: Push release start status
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ".release-status/${RELEASE_TAG}.json"
-          git commit -m "Record release start ${RELEASE_TAG}" || true
-          git push origin release-status
-
   quality:
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.name }}
+      is_rehearsal: ${{ steps.version.outputs.is_rehearsal }}
     steps:
       # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
       # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
@@ -93,26 +48,23 @@ jobs:
           cache: true
       - name: Derive version from tag
         id: version
-        # 必须显式声明 bash：windows-latest 的默认 shell 是 pwsh，下面这段
-        # 是 bash 语法（参数展开 ${VAR#v} / case / >> "$GITHUB_OUTPUT"），
-        # 不声明的话 windows job 会用 pwsh 去跑它，第一次真正发版就炸。
-        # actionlint 抓不到这个——它按 bash 校验脚本内容，不看 runner 默认 shell。
         shell: bash
         run: |
           # v1.2.3 -> 1.2.3。flutter --build-name 只接受 x.y.z，带 v 前缀会被
-          # 当成非法版本；tag 里可能有的 -beta 之类后缀也一并去掉。
-          #
-          # quality job 里也跑这一步（虽然它不用结果）：它是其它 job 的 needs，
-          # tag 格式不对时在这里就 fail，而不是等三个 build job 并行跑到一半
-          # 才各自炸一次。
+          # 当成非法版本；tag 里可能有的 -beta / -rehearsal 后缀一并去掉。
           NAME="${RELEASE_TAG#v}"
           NAME="${NAME%%-*}"
           case "$NAME" in
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
           esac
+          case "$RELEASE_TAG" in
+            *-rehearsal*) IS_REHEARSAL="true" ;;
+            *)            IS_REHEARSAL="false" ;;
+          esac
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "推导版本: $NAME (build ${{ github.run_number }})"
+          echo "is_rehearsal=$IS_REHEARSAL" >> "$GITHUB_OUTPUT"
+          echo "推导版本: $NAME (build ${{ github.run_number }}, rehearsal=$IS_REHEARSAL)"
       # 托盘插件的原生资源钩子会在 host（Linux）上编译 C++，需要 GTK 3 / X11 / Xi 头文件。
       - run: sudo apt-get update -y && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - run: flutter pub get
@@ -143,24 +95,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bin/fetch-libcore.sh android
-      - name: Derive version from tag
-        id: version
-        # 必须显式声明 bash：windows-latest 的默认 shell 是 pwsh，下面这段
-        # 是 bash 语法（参数展开 ${VAR#v} / case / >> "$GITHUB_OUTPUT"），
-        # 不声明的话 windows job 会用 pwsh 去跑它，第一次真正发版就炸。
-        # actionlint 抓不到这个——它按 bash 校验脚本内容，不看 runner 默认 shell。
-        shell: bash
-        run: |
-          # v1.2.3 -> 1.2.3。flutter --build-name 只接受 x.y.z，带 v 前缀会被
-          # 当成非法版本；tag 里可能有的 -beta 之类后缀也一并去掉。
-          NAME="${RELEASE_TAG#v}"
-          NAME="${NAME%%-*}"
-          case "$NAME" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
-          esac
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "推导版本: $NAME (build ${{ github.run_number }})"
       - run: flutter pub get
       - name: Configure Android signing
         env:
@@ -207,24 +141,13 @@ jobs:
           #     有新版本（更新完还是提示，因为新包报的还是老版本号）
           # build-number 用 github.run_number：仓库级严格递增。
           VERSION_ARGS: >-
-            --build-name=${{ steps.version.outputs.name }}
+            --build-name=${{ needs.quality.outputs.version_name }}
             --build-number=${{ github.run_number }}
         run: |
-          # shellcheck disable=SC2086  # 故意不加引号：DART_DEFINES 是一串空格
-          # 分隔的 --dart-define=...，必须发生 word splitting 才能变成多个参数。
-          # 加引号会把整串当成单个参数传给 flutter，构建直接失败。
-          #
-          # 只出 arm64-v8a 一个包。两处缺一不可：
-          #   --target-platform android-arm64  → Flutter 自己的 libapp.so /
-          #     libflutter.so 只编 arm64
-          #   abiFilters + disable-abi-filtering（见 android/gradle.properties）
-          #     → 第三方 AAR 带的 libbox.so、libsentry.so 也只保留 arm64
-          # 只做前者的话包从 219MB 降到 176MB，看着小了，其实 32 位和 x86_64 的
-          # 原生库一个没少。既然只剩一个 ABI，也就不需要 --split-per-abi 了。
           flutter build apk --release --target-platform android-arm64 $VERSION_ARGS $DART_DEFINES
       - name: Stage APK with identifiable name
         env:
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.quality.outputs.version_name }}
         run: |
           # Flutter 产出的文件名是 app-release.apk，用户下载下来完全认不出是什么
           # 应用、什么版本，而且下两个版本会撞名。
@@ -266,28 +189,16 @@ jobs:
             --dart-define=TERMS_AND_CONDITIONS_URL=${{ vars.TERMS_AND_CONDITIONS_URL }}
             --dart-define=GEOIP_CDN_URL=${{ vars.GEOIP_CDN_URL }}
             --dart-define=GEOSITE_CDN_URL=${{ vars.GEOSITE_CDN_URL }}
+            --dart-define=CLASHMIAO_DISABLE_UPDATE_CHECK=true
           VERSION_ARGS: >-
-            --build-name=${{ steps.version.outputs.name }}
+            --build-name=${{ needs.quality.outputs.version_name }}
             --build-number=${{ github.run_number }}
         run: |
-          # AAB 构建不了的**真正**原因在 android/app/build.gradle.kts：
-          # splits.abi.isEnable 原来写死 true，ABI 拆分常开，AGP 就会为每个 ABI
-          # 各生成一份 shrunk-resources，而 buildReleasePreBundle 只接受一份
-          # （issuetracker.google.com/402800800）。已改成只在非 Bundle 任务时启用。
-          #
-          # 这里的 clean 不是修复手段——本地实测过，clean 之后单独建 AAB 照样
-          # 失败，因为清掉的只是残留文件、拆分配置还在。它留在这里只是确定性
-          # 兜底：APK 那趟（拆分开启）会在共享 intermediates 里留下四份 proto
-          # shrunk-resources，实测 AGP 会自己清掉、不 clean 也能过，但那依赖它的
-          # up-to-date 判定。发版不频繁，多花几分钟换一个从干净树构建出来的
-          # 上架产物，划算。
-          flutter clean
-          flutter pub get
-          # shellcheck disable=SC2086  # 同前：DART_DEFINES 必须发生 word splitting
+          # shellcheck disable=SC2086  # DART_DEFINES 必须发生 word splitting
           flutter build appbundle --release --target-platform android-arm64 $VERSION_ARGS $DART_DEFINES
       - name: Stage AAB
         env:
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.quality.outputs.version_name }}
         run: |
           mkdir -p build/store
           test -s build/app/outputs/bundle/release/app-release.aab || {
@@ -304,11 +215,10 @@ jobs:
 
   macos:
     runs-on: macos-15
-    needs: [quality]
+    needs: [quality, kernel]
+    outputs:
+      notarized: ${{ steps.notarize.outputs.notarized }}
     steps:
-      # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
-      # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
-      # 排练用的 tag 还不存在，checkout 直接失败，"排练"这条路根本走不通。
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
@@ -319,24 +229,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bin/fetch-libcore.sh macos
-      - name: Derive version from tag
-        id: version
-        # 必须显式声明 bash：windows-latest 的默认 shell 是 pwsh，下面这段
-        # 是 bash 语法（参数展开 ${VAR#v} / case / >> "$GITHUB_OUTPUT"），
-        # 不声明的话 windows job 会用 pwsh 去跑它，第一次真正发版就炸。
-        # actionlint 抓不到这个——它按 bash 校验脚本内容，不看 runner 默认 shell。
-        shell: bash
-        run: |
-          # v1.2.3 -> 1.2.3。flutter --build-name 只接受 x.y.z，带 v 前缀会被
-          # 当成非法版本；tag 里可能有的 -beta 之类后缀也一并去掉。
-          NAME="${RELEASE_TAG#v}"
-          NAME="${NAME%%-*}"
-          case "$NAME" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
-          esac
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "推导版本: $NAME (build ${{ github.run_number }})"
       - run: flutter pub get
       - run: flutter config --enable-macos-desktop
       - name: Build macOS release
@@ -351,25 +243,19 @@ jobs:
             --dart-define=TERMS_AND_CONDITIONS_URL=${{ vars.TERMS_AND_CONDITIONS_URL }}
             --dart-define=GEOIP_CDN_URL=${{ vars.GEOIP_CDN_URL }}
             --dart-define=GEOSITE_CDN_URL=${{ vars.GEOSITE_CDN_URL }}
-          # 产物版本必须来自 tag，不能用 pubspec 里那个写死的 0.1.0+1：
-          #   - versionCode 恒为 1 → Play Store 第二次上传会被拒（要求严格递增）
-          #   - App 里报的版本永远比 tag 旧 → 「检查更新」对所有用户永久误报
-          #     有新版本（更新完还是提示，因为新包报的还是老版本号）
-          # build-number 用 github.run_number：仓库级严格递增。
           VERSION_ARGS: >-
-            --build-name=${{ steps.version.outputs.name }}
+            --build-name=${{ needs.quality.outputs.version_name }}
             --build-number=${{ github.run_number }}
         run: |
           # shellcheck disable=SC2086  # 同 android job：必须 word splitting
           flutter build macos --release --no-tree-shake-icons $VERSION_ARGS $DART_DEFINES
-      - name: Verify macOS bundle (must be universal)
+      - name: Verify macOS bundle (universal & minos <= 13.0)
         run: |
           APP=build/macos/Build/Products/Release/ClashMiao.app
           test -d "$APP"
           test -s "$APP/Contents/Frameworks/libcore.dylib"
-          # 只出 arm64 的话 Intel Mac 装了也跑不起来（Rosetta 只能 x86→arm，
-          # 反向不行）。可执行文件和 libcore 两者都必须含两个架构——校验而
-          # 不是假设，产物名叫 universal 但实际是单架构才是最坑的情形。
+          TMPD="$(mktemp -d "${RUNNER_TEMP:-/tmp}/macos-verify.XXXXXX")"
+          trap 'rm -rf "$TMPD"' EXIT
           for BIN in "$APP/Contents/MacOS/ClashMiao" "$APP/Contents/Frameworks/libcore.dylib"; do
             ARCHS="$(lipo -archs "$BIN")"
             echo "$BIN -> $ARCHS"
@@ -377,16 +263,38 @@ jobs:
               *x86_64*arm64*|*arm64*x86_64*) ;;
               *) echo "::error::$BIN 不是 universal（实际: $ARCHS）"; exit 1 ;;
             esac
+            for ARCH in arm64 x86_64; do
+              THIN="$TMPD/$(basename "$BIN").${ARCH}"
+              lipo -thin "$ARCH" "$BIN" -output "$THIN"
+              MINOS_LINES="$(otool -l "$THIN" | awk '
+                /cmd LC_BUILD_VERSION/ { in_bv = 1; plat = ""; next }
+                in_bv && $1 == "platform" { plat = $2; next }
+                in_bv && $1 == "minos" { print plat "=" $2; in_bv = 0; next }
+              ')"
+              [ -n "$MINOS_LINES" ] || { echo "::error::$BIN ($ARCH) 缺少 LC_BUILD_VERSION minos"; exit 1; }
+              for M in $MINOS_LINES; do
+                VER="${M#*=}"
+                MAJOR="${VER%%.*}"
+                MINOR="${VER#*.}"; MINOR="${MINOR%%.*}"
+                if [ "$MAJOR" -gt 13 ] || { [ "$MAJOR" -eq 13 ] && [ "${MINOR:-0}" -gt 0 ]; }; then
+                  echo "::error::$BIN ($ARCH) minos=$VER 高于 13.0"; exit 1
+                fi
+              done
+            done
           done
-      - name: Sign macOS app (skipped until Apple Developer account is configured)
+      - name: Sign macOS app
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          # 没配置证书时不失败，只提示——签名依赖付费 Apple 开发者账号，
-          # 账号到位前仍然要能出包（用户首次打开需右键→打开，见 docs/RELEASE.md）。
           if [ -z "$MACOS_CERTIFICATE_P12_BASE64" ]; then
+            if [ "$IS_REHEARSAL" != "true" ] && [ "$INPUT_DRAFT" != "true" ]; then
+              echo "::error::正式版发布要求配置 MACOS_CERTIFICATE_P12_BASE64 签名证书。"
+              exit 1
+            fi
             echo "::warning::未配置 macOS 签名证书，产出的 dmg 未签名/未公证；用户首次打开会被 Gatekeeper 拦截，需右键→打开。"
             exit 0
           fi
@@ -410,12 +318,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
       - name: Create macOS packages
         env:
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.quality.outputs.version_name }}
         run: |
           brew install create-dmg
           mkdir -p build/release
-          # 文件名带版本号，跟其它三个平台一致：不带的话用户先后下两个版本会
-          # 撞名，浏览器只能自动改成 "(1).dmg" 这种认不出来的名字。
           DMG="build/release/ClashMiao-macOS-universal-$VERSION.dmg"
           ZIP="build/release/ClashMiao-macOS-universal-$VERSION.zip"
           rm -f "$DMG" "$ZIP"
@@ -425,24 +331,28 @@ jobs:
             --icon-size 100 \
             --app-drop-link 400 200 \
             "$DMG" \
-            "build/macos/Build/Products/Release/ClashMiao.app" || \
-          echo "::warning::dmg 创建失败；zip 产物仍会上传"
+            "build/macos/Build/Products/Release/ClashMiao.app"
           ditto -c -k --keepParent \
             "build/macos/Build/Products/Release/ClashMiao.app" "$ZIP"
-          # dmg 和 zip 至少要有一个，两个都没有说明打包整体失败了
-          test -s "$DMG" || test -s "$ZIP"
-      - name: Notarize macOS dmg (skipped until Apple Developer account is configured)
+          test -s "$DMG"
+          test -s "$ZIP"
+      - name: Notarize macOS dmg
+        id: notarize
         env:
           MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
-          # 必须跟打包步骤用同一个版本来源。用 ${RELEASE_TAG#v} 在 prerelease
-          # tag 下会对不上：版本推导会把 v2.0.0-beta.1 归一成 2.0.0（Flutter 的
-          # --build-name 不收 prerelease 段），文件名是 ...-2.0.0.dmg。
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.quality.outputs.version_name }}
+          IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          if [ -z "$MACOS_NOTARY_APPLE_ID" ]; then
+          if [ -z "$MACOS_NOTARY_APPLE_ID" ] || [ -z "$MACOS_NOTARY_PASSWORD" ] || [ -z "$MACOS_NOTARY_TEAM_ID" ]; then
+            if [ "$IS_REHEARSAL" != "true" ] && [ "$INPUT_DRAFT" != "true" ]; then
+              echo "::error::正式版发布要求 macOS 公证成功，缺少 MACOS_NOTARY_* 凭据。"
+              exit 1
+            fi
             echo "::warning::未配置公证凭据，dmg 未公证。"
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           DMG="build/release/ClashMiao-macOS-universal-$VERSION.dmg"
@@ -455,6 +365,7 @@ jobs:
           # staple 让用户离线也能通过 Gatekeeper 校验
           xcrun stapler staple "$DMG"
           xcrun stapler validate "$DMG"
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: release-macos
@@ -465,11 +376,10 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    needs: [quality]
+    needs: [quality, kernel]
+    outputs:
+      signed: ${{ steps.sign-outer.outputs.signed }}
     steps:
-      # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
-      # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
-      # 排练用的 tag 还不存在，checkout 直接失败，"排练"这条路根本走不通。
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
@@ -481,24 +391,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: bin/fetch-libcore.sh windows
-      - name: Derive version from tag
-        id: version
-        # 必须显式声明 bash：windows-latest 的默认 shell 是 pwsh，下面这段
-        # 是 bash 语法（参数展开 ${VAR#v} / case / >> "$GITHUB_OUTPUT"），
-        # 不声明的话 windows job 会用 pwsh 去跑它，第一次真正发版就炸。
-        # actionlint 抓不到这个——它按 bash 校验脚本内容，不看 runner 默认 shell。
-        shell: bash
-        run: |
-          # v1.2.3 -> 1.2.3。flutter --build-name 只接受 x.y.z，带 v 前缀会被
-          # 当成非法版本；tag 里可能有的 -beta 之类后缀也一并去掉。
-          NAME="${RELEASE_TAG#v}"
-          NAME="${NAME%%-*}"
-          case "$NAME" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
-          esac
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "推导版本: $NAME (build ${{ github.run_number }})"
       - run: flutter pub get
       - run: flutter config --enable-windows-desktop
       - name: Build Windows release
@@ -513,13 +405,8 @@ jobs:
             --dart-define=TERMS_AND_CONDITIONS_URL=${{ vars.TERMS_AND_CONDITIONS_URL }}
             --dart-define=GEOIP_CDN_URL=${{ vars.GEOIP_CDN_URL }}
             --dart-define=GEOSITE_CDN_URL=${{ vars.GEOSITE_CDN_URL }}
-          # 产物版本必须来自 tag，不能用 pubspec 里那个写死的 0.1.0+1：
-          #   - versionCode 恒为 1 → Play Store 第二次上传会被拒（要求严格递增）
-          #   - App 里报的版本永远比 tag 旧 → 「检查更新」对所有用户永久误报
-          #     有新版本（更新完还是提示，因为新包报的还是老版本号）
-          # build-number 用 github.run_number：仓库级严格递增。
           VERSION_ARGS: >-
-            --build-name=${{ steps.version.outputs.name }}
+            --build-name=${{ needs.quality.outputs.version_name }}
             --build-number=${{ github.run_number }}
         shell: pwsh
         run: |
@@ -550,7 +437,7 @@ jobs:
           # 原始 tag：那样 v0.0.1-rehearsal 会得到 "0.0.1-rehearsal"，而其余三个
           # 平台拿到的是剥掉 prerelease 后缀的 "0.0.1"。排练时真的产出过一个叫
           # ClashMiao-Windows-x64-0.0.1-rehearsal.zip 的包，只有 Windows 一家不一样。
-          "CLASHMIAO_VERSION=${{ steps.version.outputs.name }}" |
+          "CLASHMIAO_VERSION=${{ needs.quality.outputs.version_name }}" |
             Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
       - name: Sign Windows binaries (skipped until a code-signing cert is purchased)
         shell: pwsh
@@ -607,6 +494,25 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "windows\packaging\inno\clashmiao.iss"
+      - name: Sign Windows installer
+        id: sign-outer
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE_PFX_BASE64) {
+            "signed=false" | Out-File -Append -FilePath $env:GITHUB_OUTPUT -Encoding utf8
+            exit 0
+          }
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -like "*x64*" } | Select-Object -First 1
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+            "build\installer\ClashMiao-Windows-x64-${env:CLASHMIAO_VERSION}-Setup.exe"
+          Remove-Item cert.pfx
+          "signed=true" | Out-File -Append -FilePath $env:GITHUB_OUTPUT -Encoding utf8
       - name: Stage Windows artifacts into one directory
         shell: pwsh
         run: |
@@ -628,11 +534,8 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
-    needs: [quality]
+    needs: [quality, kernel]
     steps:
-      # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
-      # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
-      # 排练用的 tag 还不存在，checkout 直接失败，"排练"这条路根本走不通。
       - uses: actions/checkout@v7
       - run: |
           sudo apt-get update -y
@@ -643,17 +546,6 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - name: Derive version from tag
-        id: version
-        shell: bash
-        run: |
-          NAME="${RELEASE_TAG#v}"
-          NAME="${NAME%%-*}"
-          case "$NAME" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
-          esac
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
       - name: Fetch libcore (linux)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -673,7 +565,7 @@ jobs:
             --dart-define=GEOIP_CDN_URL=${{ vars.GEOIP_CDN_URL }}
             --dart-define=GEOSITE_CDN_URL=${{ vars.GEOSITE_CDN_URL }}
           VERSION_ARGS: >-
-            --build-name=${{ steps.version.outputs.name }}
+            --build-name=${{ needs.quality.outputs.version_name }}
             --build-number=${{ github.run_number }}
         run: |
           # shellcheck disable=SC2086  # 必须 word splitting，见 android job 说明
@@ -683,11 +575,9 @@ jobs:
           BUNDLE=build/linux/x64/release/bundle
           test -f "$BUNDLE/lib/libcore.so" || {
             echo "::error::libcore.so 没被打进产物"; exit 1; }
-          nm -D --defined-only "$BUNDLE/lib/libcore.so" |
-            grep -E ' T (setup|start|stop|parse|selectOutbound|urlTest)$' >/dev/null || {
-            echo "::error::libcore.so 缺少预期的 FFI 导出符号"; exit 1; }
+          bash tools/kernel/build-desktop.sh --check linux "$BUNDLE/lib/libcore.so"
       - name: Package Linux (tar.gz + deb)
-        run: bin/package-linux.sh "${{ steps.version.outputs.name }}"
+        run: bin/package-linux.sh "${{ needs.quality.outputs.version_name }}"
       - uses: actions/upload-artifact@v7
         with:
           name: release-linux
@@ -696,21 +586,11 @@ jobs:
             build/release/clashmiao_*_amd64.deb
           if-no-files-found: error
 
-
   publish:
-    needs: [kernel, android, macos, windows, linux]
-    # always()：某个平台缺签名密钥或构建失败时，**其余平台的包照样要发出去**。
-    # 之前是硬 needs，结果 Android 缺 keystore 就一个包都不发、连桌面端都没有——
-    # 用户打开 release 页面看到的是空的。缺哪个平台会在 release 正文里显式警告
-    # （见 bin/make-release-notes.sh），整个 run 仍然标记为失败，不会掩盖问题。
-    #
-    # 内核验证是硬闸门，不适用上面的「尽量发」：kernel 没通过就一个包都不发。
-    if: ${{ always() && needs.kernel.result == 'success' }}
+    needs: [quality, kernel, android, macos, windows, linux]
+    if: ${{ needs.quality.result == 'success' && needs.kernel.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
-      # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
-      # 排练用的 tag 还不存在，checkout 直接失败，"排练"这条路根本走不通。
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -718,66 +598,65 @@ jobs:
       - name: Collect release assets
         id: collect
         run: |
-          # 暂存目录放在 $RUNNER_TEMP 下，**不能**放在 checkout 里：仓库自己有
-          # 一个 assets/ 目录，之前写死 `assets` 就撞上了它，把 17 个字体/图片
-          # 文件当成了发布产物（详见 bin/collect-release-assets.sh 的注释）。
           COUNT="$(bin/collect-release-assets.sh artifacts "$RUNNER_TEMP/release-assets")"
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
-      - name: Generate SHA256SUMS
+      - name: Generate and verify SHA256SUMS
         run: |
-          # 让用户能校验下载完整性——开源项目标配。
-          # 在暂存目录里跑并只输出文件名（不带路径）：sha256sum 的输出里带路径
-          # 的话，用户在自己的下载目录里跑 `sha256sum -c` 会找不到文件。
           cd "$RUNNER_TEMP/release-assets"
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' |
             sort | xargs sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          cd "$GITHUB_WORKSPACE"
+          bin/collect-release-assets.sh --verify-sums "$RUNNER_TEMP/release-assets"
       - name: Build release notes
         env:
           VERSION: ${{ env.RELEASE_TAG }}
+          MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
+          WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
         run: |
           bin/make-release-notes.sh "${VERSION#v}" \
             "$RUNNER_TEMP/release-assets" > notes.md
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          # 已存在就更新（重跑同一个 tag 时不该失败），不存在就创建。
-          # tag push 触发时 inputs.draft 为空 → DRAFT_FLAG 为空 → 正式发布。
-          # 只有手动触发且勾了 draft 才发成草稿。
+          WANT_DRAFT="false"
           DRAFT_FLAG=""
-          if [ "${{ inputs.draft }}" = "true" ]; then
+          if [ "$IS_REHEARSAL" = "true" ] || [ "$INPUT_DRAFT" = "true" ]; then
+            WANT_DRAFT="true"
             DRAFT_FLAG="--draft"
             echo "::notice::发成 draft（只有协作者可见）。确认无误后在 Releases 页面点 Publish，或直接删掉。"
           fi
-          # 显式列出要上传的文件，而不是把 `<dir>/*` 交给 gh：glob 里混进一个
-          # 目录，gh 会报 "read <dir>: is a directory" 而整条失败。收集脚本已
-          # 保证暂存目录里只有文件，这里再用 -type f 兜一层。
           mapfile -t ASSET_FILES < <(
             find "$RUNNER_TEMP/release-assets" -maxdepth 1 -type f | sort
           )
           [ ${#ASSET_FILES[@]} -gt 0 ] || { echo "::error::暂存目录里没有文件"; exit 1; }
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            EXISTING_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft)"
+            if [ "$EXISTING_DRAFT" != "true" ]; then
+              echo "::error::正式 Release ${RELEASE_TAG} 已公开存在，禁止使用 --clobber 覆盖。"
+              exit 1
+            fi
+            if [ "$WANT_DRAFT" != "true" ]; then
+              echo "::error::${RELEASE_TAG} 已存在 draft Release，正式发布请先核验并删除或发布新版本号。"
+              exit 1
+            fi
             gh release edit "$RELEASE_TAG" --notes-file notes.md
             gh release upload "$RELEASE_TAG" "${ASSET_FILES[@]}" --clobber
           else
-            # shellcheck disable=SC2086  # DRAFT_FLAG 要么是空要么是单个 --draft，
-            # 必须不加引号，否则空值会被当成一个空参数传给 gh
+            # shellcheck disable=SC2086  # DRAFT_FLAG 要么为空要么为 --draft
             gh release create "$RELEASE_TAG" $DRAFT_FLAG \
+              --target "$GITHUB_SHA" \
               --title "ClashMiao ${RELEASE_TAG#v}" \
               --notes-file notes.md \
               "${ASSET_FILES[@]}"
           fi
           echo "已发布：$(gh release view "$RELEASE_TAG" --json url --jq .url)"
-      # 只通知官网「真正对外可见」的 release：先用 if 按事件/输入粗筛（tag push 或
-      # 手动触发且没勾 draft），再按 release 的实际状态决定——重跑时走的是
-      # `gh release edit` 分支，不会把已存在的草稿转正，此时事件说「正式」但 release
-      # 仍是草稿，通知官网只会让它同步到一个公众看不到的版本。官网取 latest
-      # （/releases/latest 不含 prerelease），所以 prerelease 也不通知。
-      # 放在发布步骤之后：失败只会让这次 run 变红并输出 ::error，不回头改 release 正文。
       - name: Notify website
-        if: ${{ success() && (github.event_name == 'push' || inputs.draft == false) }}
+        if: ${{ success() && needs.quality.outputs.is_rehearsal != 'true' && (github.event_name == 'push' || inputs.draft == false) }}
         env:
           GH_TOKEN: ${{ github.token }}
           WEB_DISPATCH_TOKEN: ${{ secrets.WEB_DISPATCH_TOKEN }}
@@ -802,75 +681,3 @@ jobs:
               exit 1
               ;;
           esac
-
-  report:
-    needs: [quality, kernel, android, macos, windows, publish]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Prepare release-status branch
-        run: |
-          git fetch origin release-status || true
-          if git show-ref --verify --quiet refs/remotes/origin/release-status; then
-            git checkout -B release-status origin/release-status
-          else
-            git checkout --orphan release-status
-            git rm -rf . >/dev/null 2>&1 || true
-          fi
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          path: artifacts
-      - name: Write release status
-        env:
-          QUALITY_RESULT: ${{ needs.quality.result }}
-          ANDROID_RESULT: ${{ needs.android.result }}
-          MACOS_RESULT: ${{ needs.macos.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          artifacts = []
-          root = Path("artifacts")
-          if root.exists():
-              for path in sorted(p for p in root.rglob("*") if p.is_file()):
-                  artifacts.append({
-                      "path": path.as_posix(),
-                      "size": path.stat().st_size,
-                  })
-
-          report = {
-              "tag": os.environ["RELEASE_TAG"],
-              "sha": os.environ["GITHUB_SHA"],
-              "run_id": os.environ["GITHUB_RUN_ID"],
-              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
-              "jobs": {
-                  "quality": os.environ["QUALITY_RESULT"],
-                  "android": os.environ["ANDROID_RESULT"],
-                  "macos": os.environ["MACOS_RESULT"],
-                  "windows": os.environ["WINDOWS_RESULT"],
-                  "publish": os.environ["PUBLISH_RESULT"],
-              },
-              "artifacts": artifacts,
-          }
-
-          out_dir = Path(".release-status")
-          out_dir.mkdir(parents=True, exist_ok=True)
-          (out_dir / f"{os.environ['RELEASE_TAG']}.json").write_text(
-              json.dumps(report, indent=2, sort_keys=True) + "\n",
-              encoding="utf-8",
-          )
-          PY
-      - name: Push release status
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ".release-status/${RELEASE_TAG}.json"
-          git commit -m "Record release status ${RELEASE_TAG}" || true
-          git push origin release-status

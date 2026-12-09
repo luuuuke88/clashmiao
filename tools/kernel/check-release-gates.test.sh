@@ -14,7 +14,9 @@ mutate() { # 名称 sed 表达式 文件
 }
 "$ROOT/tools/kernel/check-release-gates.sh" "$ROOT" >/dev/null
 mutate "android 不再依赖 kernel" 's/needs: \[quality, kernel\]/needs: [quality]/' release.yml
-mutate "publish 不再依赖 kernel" 's/needs: \[kernel, android, macos, windows, linux\]/needs: [android, macos, windows, linux]/' release.yml
-mutate "publish 的 if 不再要求 kernel 成功" "s/if: \${{ always() \&\& needs.kernel.result == 'success' }}/if: always()/" release.yml
+mutate "publish 不再依赖 kernel" 's/needs: \[quality, kernel, android, macos, windows, linux\]/needs: [quality, android, macos, windows, linux]/' release.yml
+mutate "publish 不再依赖 linux" 's/needs: \[quality, kernel, android, macos, windows, linux\]/needs: [quality, kernel, android, macos, windows]/' release.yml
+mutate "publish 的 if 放行 always()" "s/if: .*/if: \${{ always() \&\& needs.kernel.result == 'success' }}/" release.yml
+mutate "publish 的 if 漏掉 linux 成功" "s/ && needs.linux.result == 'success'//" release.yml
 mutate "CI 的 build-android 不再依赖 kernel" 's/test-android-unit, kernel\]/test-android-unit]/' ci.yml
 echo "check-release-gates.test: 通过"

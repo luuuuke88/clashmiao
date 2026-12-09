@@ -59,22 +59,13 @@ tag push 触发时不受这个开关影响，永远是正式发布。
 debug 构建仍带 x86_64，供 CI 的 `smoke-android` 在 ubuntu runner 的 x86_64
 模拟器上跑；这一项不影响发布产物。
 
-**AAB 不在公开下载里**。`ClashMiao-Android-<ver>.aab` 作为单独的 workflow
-artifact（`store-android-aab`）上传，只用于上传 Play Store——终端用户下载 AAB
-是装不上的，放在 release 资产里只会造成困惑。要上传商店时从 Actions 页面的
-artifact 里下载。
+**AAB 不在公开下载里**。`ClashMiao-Android-<ver>.aab` 在关闭应用内检查更新（`--dart-define=CLASHMIAO_DISABLE_UPDATE_CHECK=true`）后构建并作为单独的 workflow artifact（`store-android-aab`）上传，只用于上传 Play Store——终端用户下载 AAB 是装不上的，放在 release 资产里只会造成困惑。要上传商店时从 Actions 页面的 artifact 里下载。
 
-发布前会跑格式化、静态分析和单元/widget 测试，然后逐平台校验产物存在且
-`libcore` 真被打进去了（Linux 还会用 `nm` 验 FFI 符号、macOS 验双架构）。
+发布前会跑格式化、静态分析、单测与内核放行门，然后逐平台校验产物存在、`libcore` 与导出符号完整、以及 macOS 13.0+（`minos <= 13.0`）双架构一致。
 
-### 缺一个平台不会阻断其余平台
+### 全端全绿硬门禁
 
-`publish` 是 `if: always()`：某个平台缺签名密钥或构建失败时，其余平台的包照样
-发出去，缺哪个会在 release 正文里显式警告。整个 run 仍然标记为失败，不会掩盖
-问题。
-
-之前是硬 `needs`，结果 Android 缺 keystore 就一个包都不发、连桌面端都没有——
-用户打开 release 页面看到的是空的。
+`publish` 必须同时满足 `quality`、`kernel`、`android`、`macos`、`windows`、`linux` **全部 `success`** 才执行；`bin/collect-release-assets.sh` 显式核对四平台主包（Android APK、macOS DMG、Windows Setup.exe、Linux .deb）及 `SHA256SUMS.txt` 全部齐全。排练 tag（`*-rehearsal*`）强制只发布 draft 且锁构建 SHA、不通知官网；已公开的正式 Release 禁止通过 `--clobber` 覆盖。
 
 ## 版本号来自 tag，不是 pubspec
 
@@ -176,8 +167,7 @@ bash bin/setup-android-signing.sh
 
 ## macOS 签名与公证
 
-现状：`release.yml` 里的签名/公证步骤**已经写好，但需要 Apple 开发者账号
-才能生效**。在配置下面这些 Secret 之前，构建照常产出 dmg/zip，只是没有签名。
+现状：`release.yml` 里的签名/公证步骤要求 Apple 开发者账号（`MACOS_CERTIFICATE_*` 与 `MACOS_NOTARY_*`）才能生效。正式版本（非 draft / 非 `*-rehearsal*`）缺少签名或公证凭据时 `macos` job 直接报错失败，避免发出未公证正式 dmg；排练与草稿模式允许未配凭据时给出 warning 并跳过公证。系统最低版本要求为 **macOS 13.0+**，`release.yml` 与 `tools/kernel/build-desktop.sh` 会通过 `otool -l` 强校验主程序与 `libcore.dylib` 两个架构切片 `minos <= 13.0`。
 
 未签名 dmg 的用户体验：首次打开会被 Gatekeeper 拦住（提示"无法验证开发者"），
 需要**右键点击 App → 选择"打开" → 再次确认**。下载页务必写清这一步，否则

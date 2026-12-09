@@ -281,9 +281,7 @@ native 层依赖 `android/app/libs/libcore.aar`（由仓库内的 Go 模块 `ker
 
 ### 内核版本
 
-Android 的内核是 **官方 sing-box v1.14.3**（Go 1.27 系列编译），由仓库内的 Go 模块 `kernel/` 包装成 gomobile 门面。读法：解压 `android/app/libs/libcore.aar`，对 `jni/arm64-v8a/libclashmiao.so` 执行 `go version -m`，依赖列表里 `sing-box` 的版本为 `v1.14.3`。`libclashmiao.so` 所有 LOAD 段按 16 KB（`2**14`）对齐，构建脚本逐项校验。
-
-`bin/fetch-libcore.sh` 与 CI 里 Android 默认拉取的 Release tag 叫 `libcore-v1.14.3-r2`（环境变量 `ANDROID_LIBCORE_TAG` 覆盖；资产名仍是 `libcore.aar`）。iOS 用同一份 `kernel/` 经 `tools/kernel/build-apple.sh` 构建的 `Libcore.xcframework.zip`，tag `libcore-v1.14.3-r3`（`IOS_LIBCORE_TAG`）。桌面本期不动，继续用旧 tag `libcore-v1.8.9-16k` 的资产（`LIBCORE_TAG`），FFI 路径与 `configOptions` 契约不变（升级设计见 `docs/superpowers/specs/2026-11-03-apple-desktop-kernel-design.md` §5）。旧 Android 内核的重编工具 `tools/kernel/legacy/build-android-1.8.9.sh` 保留，只用于回滚（见「升级与回滚」）。
+五端（Android、iOS、macOS、Windows、Linux）统一使用 **官方 sing-box v1.14.8**（Go 1.27 系列编译），全部由仓库内的 Go 模块 `kernel/` 构建并从单一不可变 GitHub Release tag `libcore-v1.14.8-r1`（环境变量 `LIBCORE_TAG`）拉取。`libclashmiao.so` 所有 LOAD 段按 16 KB（`2**14`）对齐，`Libcore.xcframework` 为浅层 iOS bundle 且由生产端 `tools/kernel/build-apple.sh` 写入并校验完整 `Info.plist`，桌面端由 `tools/kernel/build-desktop.sh` 编译 `libcore.dylib`（macOS 13.0+ universal）/ `libcore.dll` / `libcore.so` 并校验全部 14 个导出符号。旧 1.8.9 核的遗留脚本归档于 `tools/kernel/legacy/`（只用于极端回滚参考）。
 
 ### 内核模块 `kernel/`
 
@@ -291,9 +289,10 @@ Android 的内核是 **官方 sing-box v1.14.3**（Go 1.27 系列编译），由
 
 | 层 | 包 | 职责 |
 |---|---|---|
-| 门面 | `core` | gomobile 绑定的唯一入口：`Setup` / `Parse` / `BuildConfig` / `CheckConfig` / `GenerateWarpConfig` / `Version`，以及 `Engine`（启动、热重载、停止、手选、测速、统计 / 分组 / 日志订阅）与平台回调接口 `Platform` / `LocalDNS` / `InterfaceListener`。**只有这一层暴露给 Kotlin 与 Swift**。`//go:build !android` 的 `apple.go` 另有 iOS 专用的 `Client`（只连命令服务器、不持有服务：Runner 订阅扩展里的内核）、`TunnelFileDescriptor`、`Engine.WriteLog`——Android 的绑定看不到它们，Java API 快照不变；`BuildConfig` 的构建环境按构建标签选（iOS 构建用 iOS 环境，其它仍是 Android 环境） |
-| 引擎 | `engine` | 官方 `libbox`（sing-box 的移动端包）的唯一使用点：把平台回调、命令服务、订阅流包成稳定接口。`Engine` 与 `Client` 共用同一套订阅实现、各自登记各自关闭。iOS 构建下 `UnderNetworkExtension` 为真，受限内存走内核自带的 Packet Tunnel 策略（其它平台仍是 GC 10 + 30 MiB 软上限）。升级 sing-box 时 API 变化只落在这里 |
-| 纯数据层 | `internal/options`、`internal/build`、`internal/subscription`、`internal/uri`、`internal/legacy`、`internal/warp` | 不 import sing-box（架构测试扫描全部 `internal/`，只有测试支撑的 `build/gate` 与 `build/e2e` 例外）：选项解码与校验、运行配置构建（DNS / 路由 / 出站 / WARP 图）、订阅解析（sing-box JSON / Clash YAML / URI 列表）、各协议 URI 转换、旧 1.8 形态的读时清洗、WARP 账号注册与端点生成 |
+| 移动端门面 | `core` | gomobile 绑定的唯一入口：`Setup` / `Parse` / `BuildConfig` / `CheckConfig` / `GenerateWarpConfig` / `Version`，以及 `Engine`（启动、热重载、停止、手选、测速、统计 / 分组 / 日志订阅）与平台回调接口 `Platform` / `LocalDNS` / `InterfaceListener`（26 个方法，已移除废弃 `UseProcFS`）。**移动端仅此层暴露给 Kotlin 与 Swift**。`//go:build !android` 的 `apple.go` 另有 iOS 专用的 `Client`、`TunnelFileDescriptor`、`Engine.WriteLog` |
+| 桌面端门面 | `desktop` | CGO `c-shared` 入口（macOS / Linux / Windows）：运行进程内 `daemon.StartedService`（无跨进程 socket/外部监听），使用 `internal/build.DesktopEnv` 配置桌面日志 `box.log` 与入站系统代理，退出/信号中断经 `internal/sysproxy` 按快照幂等恢复原始系统代理 |
+| 引擎 | `engine` | 官方 `libbox`（sing-box 的移动端包）的唯一使用点：把平台回调、命令服务、订阅流包成稳定接口。`Engine` 与 `Client` 共用同一套订阅实现、各自登记各自关闭。iOS 构建下 `UnderNetworkExtension` 为真，受限内存走内核自带的 Packet Tunnel 策略（其它平台仍是 GC 10 + 30 MiB 软上限）。升级 sing-box 时 API 变化主要落在这里与 `desktop` |
+| 纯数据层 | `internal/options`、`internal/build`、`internal/subscription`、`internal/uri`、`internal/legacy`、`internal/warp` | 不 import sing-box（`internal/sysproxy` 管系统代理快照；测试支撑仅 `build/gate` 与 `build/e2e`）：选项解码与校验、运行配置构建（DNS / 路由 / 出站 / WARP 图）、订阅解析（sing-box JSON / Clash YAML / URI 列表）、各协议 URI 转换、旧形态读时清洗、WARP 账号注册与端点生成 |
 
 契约要点（Kotlin / Dart 侧都不用变）：
 
@@ -304,7 +303,7 @@ Android 的内核是 **官方 sing-box v1.14.3**（Go 1.27 系列编译），由
 
 共享构建参数（build tags 与链接参数）只在 `tools/kernel/env.sh` 一处定义，测试、`build-android.sh` 与 CI 都 source 它；不要在别处手抄。守卫脚本：`check-tags-single-source.sh`（tags 只有一个来源）、`check-no-sleep.sh`（测试里禁止裸 `time.Sleep`）、`check-public-names.sh`（公开文件与提交信息的名称守卫，`--commits <范围>` 查提交信息）。
 
-验证入口只有 `tools/kernel/gotest.sh`（裸 `go test` 会让 QUIC / WireGuard 变成桩实现，不是合法验证）：先 `go vet` 与 gofmt 检查，再跑两遍——带 `-race` 一遍，再无 `-race` 一遍（带 urltest 的真启动用例放在 `!race` 文件里，官方 urltest 自身有数据竞争）。闸门包括：黄金文件逐字节比对、构建结果不变量（引用、成环、规则顺序、禁用键）、`CheckConfig`、真 `Start`、本地假节点与本地目标上的真流量对等测试、WARP 出站图断言、`gomobile bind` 后的 Java API 快照（`kernel/api/java-api.txt`，缺失也失败）。
+验证入口只有 `tools/kernel/gotest.sh`（裸 `go test` 会让 QUIC / WireGuard 变成桩实现，不是合法验证）：执行 `go vet` 与 `gofmt` 检查后在 `amd64`/CI 跑全量 `-race` 测试（本机 `arm64` 因上游 gVisor `race_arm64.s` CAS bug 仅对 3 个含 gVisor 的集成包自动跳过 `-race`，`engine`/`desktop`/`sysproxy` 全部并发逻辑均跑 `-race`）。闸门包括：黄金文件逐字节比对、构建结果不变量（引用、成环、规则顺序、禁用键）、`CheckConfig`、真 `Start`、本地假节点与本地目标上的真流量对等测试、WARP 出站图断言、桌面系统代理快照与信号恢复、以及 `gomobile bind` 后的 Java API 快照（`kernel/api/java-api.txt`，缺失也失败）。
 
 #### 升级与回滚
 
@@ -312,15 +311,15 @@ Android 的内核是 **官方 sing-box v1.14.3**（Go 1.27 系列编译），由
 
 1. 改 `kernel/go.mod` 里的 sing-box 版本（精确 tag），`go mod tidy`；
 2. 跑 `tools/kernel/gotest.sh` 全部闸门——schema 变化会表现为黄金文件 diff、`CheckConfig` 或真 `Start` 失败，逐项修，不放宽闸门；
-3. 跑 `tools/kernel/build-android.sh`，API 有变化时核对差异后 `UPDATE_API=1` 更新 `kernel/api/java-api.txt`；
-4. 按 `docs/superpowers/specs/2026-10-21-kernel-upgrade-design.md` §7.3 的清单真机验收（先录旧包基线，再装新包逐行对比，不边改边测）；
-5. 发 Release `libcore-v<sing-box 版本>-r<序号>`，一个 tag 只放一个平台的资产：Android 上传 `libcore.aar`，改 `ANDROID_LIBCORE_TAG`；iOS 上传 CI `kernel-apple` job 产出的 `Libcore.xcframework.zip`，改 `IOS_LIBCORE_TAG`（`bin/fetch-libcore.sh` 与两个 workflow 里各一处），并把 sha256 追加进 `tools/kernel/libcore-checksums.txt`。
+3. 跑 `tools/kernel/build-android.sh`、`tools/kernel/build-apple.sh` 与 `tools/kernel/build-desktop.sh`，API 有变化时核对差异后 `UPDATE_API=1` 更新 `kernel/api/java-api.txt`；
+4. 触发 `.github/workflows/kernel-build.yml` 在同一 commit SHA 产出五端产物并完成 `RunnerTests` / `ctypes` 冒烟，合并生成单一 `SHA256SUMS` 发布不可变 Release `libcore-v<sing-box 版本>-r<序号>`（`--latest=false`）；
+5. 更新单一 `LIBCORE_TAG`（`bin/fetch-libcore.sh`、`ci.yml`、`release.yml`）并把 6 条校验和追加至 `tools/kernel/libcore-checksums.txt`。
 
-回滚：发一个把 aar 与 Kotlin 绑定层换回旧版的 hotfix（旧 aar 在 Release `libcore-v1.8.9-16k`，`tools/kernel/legacy/build-android-1.8.9.sh` 可复现重编）。已被新 `Parse` 重写、含 `endpoints` 的订阅文件旧内核读不了，下一次刷新即恢复。
+回滚边界：回退版本时把 `LIBCORE_TAG` 指回目标旧版（例如旧二进制重编用 `tools/kernel/legacy/`）；**仅当原始订阅兼容旧内核时，切回旧版并重新拉取订阅（或重新导出）可正常恢复**；若订阅包含仅新版支持的协议/结构（如 `anytls` 或 WireGuard `endpoints`），旧内核无法解析，需切换兼容订阅或修复后发布新补丁包。
 
 ### 桌面侧（FFI）
 
-`FFIBoxService` 直接 `DynamicLibrary.open` `libcore.dylib`（macOS）/ `libcore.so`（Linux）/ `libcore.dll`（Windows），用 `lookupFunction` 绑定 13 个 Go 导出符号：`setupOnce` / `setup` / `start` / `stop` / `restart` / `parse` / `generateConfig` / `generateWarpConfig` / `selectOutbound` / `urlTest` / `startCommandClient` / `stopCommandClient` / `changeConfigOptions`。状态通过 `ReceivePort` 由 Go 侧推回；配置文件结构跟 Android 端一致。
+`FFIBoxService` 直接 `DynamicLibrary.open` `libcore.dylib`（macOS 13.0+）/ `libcore.so`（Linux）/ `libcore.dll`（Windows），用 `lookupFunction` 绑定 14 个 Go 导出符号：`setupOnce` / `setup` / `start` / `stop` / `restart` / `parse` / `generateConfig` / `generateWarpConfig` / `selectOutbound` / `urlTest` / `startCommandClient` / `stopCommandClient` / `changeConfigOptions` / `freeString`（所有返回 C 字符串由 Dart 侧释放，耗时调用通过 `Isolate.run` 异步执行不阻塞 UI）。状态与分组通过 `ReceivePort` 由 Go 侧推回，日志落地在工作目录 `box.log`；同时 `sysproxy` 模块会在启动前快照系统代理设置并在停止或 `SIGINT`/`SIGTERM` 时幂等还原（直连或已有代理初态均可恢复）。
 
 **桌面端默认不走 TUN**（需 admin 权限）：`NetworkSettings` 的默认值是 `setSystemProxy = true`、`enableTun = false`，sing-box 在默认端口 `127.0.0.1:2080`（`mixedPort`）起 mixed inbound，系统代理指向这里。设置页的服务模式只提供「仅线路 / 系统线路」两档，不主动提供 TUN；但已持久化的 `enableTun = true`（旧版本、备份恢复、导入配置选项）不会被改写，照旧进启动配置（以足够权限运行时可用），界面把它显示为选中的 VPN 档并展示 TUN 相关设置，用户切到别的档后它就不再出现。
 

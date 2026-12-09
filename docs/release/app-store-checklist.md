@@ -34,7 +34,7 @@ flutter build ipa --release            # 需要本机登录组织账号的 Distr
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 隐私政策 URL | ⚠️ 待上线 | 正文已按 App 实际行为重写（官网仓库 `ClashMiaoWeb` 分支 `feat/website-overhaul`，提交 fae720e，10 种语言）：列出 App 自己发出的请求（订阅、节点检测、出口 IP 查询 ipwho.is、检查更新、WARP）、可选崩溃报告的内容与开关、按平台区分的权限。**该分支尚未部署，线上 `https://clashmiao.com/privacy` 仍是旧文**，提审前必须合并上线 |
+| 隐私政策 URL | ⚠️ 待上线部署 | 正文已按 App 实际行为同步更新（`clashmiao-web` v0.3.0 隐私与条款页已完成改版并静态验证通过）：列出 App 自己发出的请求（订阅、节点检测、出口 IP 查询、检查更新、WARP）、可选崩溃报告的内容与开关、按平台区分的权限。提审前确认 `https://clashmiao.com/privacy` 与最新官网版本同步上线 |
 | `PrivacyInfo.xcprivacy`（主 App 与扩展） | ✅ | 主 App 声明 `NSPrivacyTracking = false`、Crash Data / Performance Data（不关联身份、不跟踪，用途 App Functionality / Analytics）；扩展声明不收集。与 `app-store-metadata.md` 的隐私问卷答法一致 |
 | App 隐私问卷（Nutrition Label） | ❓ | 建议口径：不用于跟踪；**Diagnostics → Crash Data、Performance Data**：收集（仅用户开启后）、不关联身份、不用于跟踪。订阅地址 / 节点 / DNS / 浏览记录：不收集（只存本机）。以账号持有人确认为准 |
 | 第三方 SDK 隐私清单 | ⚠️ | 上传后看 App Store Connect 的 “Missing privacy manifest” 邮件；Sentry 自带清单 |
@@ -117,3 +117,11 @@ App 同时支持 iPhone 与 iPad（`TARGETED_DEVICE_FAMILY = "1,2"`），所以�
 - [ ] TestFlight 外部测试至少一轮
 - [ ] 描述 / 副标题 / 关键词不出现上游项目名与“翻墙”类措辞
 - [ ] 店面只选美国、香港
+
+## 9. Google Play（Android AAB）上架清单
+
+- [ ] 从发版 Run 下载独立 artifact `store-android-aab`（`ClashMiao-Android-<ver>.aab`），不得拿调试签名包或通用多 ABI 包上传
+- [ ] 构建确认已注入 `--dart-define=CLASHMIAO_DISABLE_UPDATE_CHECK=true`（Google Play 渠道禁用应用内自更新弹窗，避免违反商店分发政策）
+- [ ] 确认仅含 `arm64-v8a` 且 `libclashmiao.so` / 原生库所有 `LOAD` 段满足 16 KB（`2**14`）页对齐（由 `tools/kernel/build-android.sh` 自动验证）
+- [ ] 核对 Google Play 数据安全表单与 App 隐私政策一致（不采集流量/订阅，诊断上报默认关闭、按开关触发）
+- [ ] 使用离线备份的 `upload-keystore.jks` 同一把签名 key 发布更新（见 `docs/RELEASE.md`）

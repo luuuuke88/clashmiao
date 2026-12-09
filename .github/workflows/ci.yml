@@ -301,7 +301,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-windows-installer
-          path: build/installer/ClashMiao-Windows-x64-Setup.exe
+          path: build/installer/ClashMiao-Windows-x64-*-Setup.exe
+          if-no-files-found: error
 
   # Linux release build —— libcore.so 拉 Release artifact，CMakeLists.txt install
   # 拷到 bundle/lib/，rpath $ORIGIN/lib 让 ELF 找到。nm 抽查 FFI 符号导出。

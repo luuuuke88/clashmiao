@@ -5,16 +5,16 @@
 #
 # 检查内容（任何一条不满足都失败）：
 #   1. release.yml 与 ci.yml 里有 kernel 作业，且是复用 kernel-verify.yml 的 reusable workflow 调用；
-#   2. release.yml 的 android 作业 needs 含 kernel；
-#   3. release.yml 的 publish 作业 needs 含 kernel，且它的 if 明确要求 needs.kernel.result == 'success'
-#      （publish 带 always()，光有 needs 会在 kernel 失败时照样发布）；
+#   2. release.yml 的 android / macos / windows / linux 作业的 needs 均含 kernel；
+#   3. release.yml 的 publish 作业 needs 含 kernel / android / macos / windows / linux，
+#      且它的 if 不允许含 always()，并明确要求 kernel 与四端 result 全部为 'success'；
 #   4. ci.yml 的 build-android 作业 needs 含 kernel。
 set -euo pipefail
 ROOT="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 cd "$ROOT"
 ruby -Ku -ryaml -e '
   def load(f) YAML.safe_load(File.read(f), aliases: true) end
-  def needs(job) Array(job["needs"]) end
+  def needs(job) Array(job && job["needs"]) end
   bad = []
   rel = load(".github/workflows/release.yml")["jobs"]
   ci  = load(".github/workflows/ci.yml")["jobs"]
@@ -24,10 +24,21 @@ ruby -Ku -ryaml -e '
       bad << "#{name}: 缺少复用 kernel-verify.yml 的 kernel 作业"
     end
   end
-  bad << "release.yml: android 作业没有 needs kernel" unless needs(rel["android"]).include?("kernel")
-  pub = rel["publish"]
-  bad << "release.yml: publish 作业没有 needs kernel" unless needs(pub).include?("kernel")
-  bad << "release.yml: publish 的 if 没有要求 needs.kernel.result == success（always() 会绕过 needs）" unless pub["if"].to_s.include?("needs.kernel.result") && pub["if"].to_s.include?("success")
+  %w[android macos windows linux].each do |plat|
+    bad << "release.yml: #{plat} 作业没有 needs kernel" unless needs(rel[plat]).include?("kernel")
+  end
+  pub = rel["publish"] || {}
+  pub_needs = needs(pub)
+  %w[kernel android macos windows linux].each do |dep|
+    bad << "release.yml: publish 作业没有 needs #{dep}" unless pub_needs.include?(dep)
+  end
+  pub_if = pub["if"].to_s
+  bad << "release.yml: publish 的 if 不允许包含 always()" if pub_if.include?("always()")
+  %w[kernel android macos windows linux].each do |dep|
+    unless pub_if.match?(/needs\.#{dep}\.result\s*==\s*\x27success\x27/)
+      bad << "release.yml: publish 的 if 没有要求 needs.#{dep}.result == success"
+    end
+  end
   bad << "ci.yml: build-android 作业没有 needs kernel" unless needs(ci["build-android"]).include?("kernel")
   if bad.empty?
     puts "check-release-gates: 通过"

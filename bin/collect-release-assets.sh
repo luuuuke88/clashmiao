@@ -3,34 +3,56 @@
 # 供 SHA256SUMS 生成和 `gh release upload` 使用。
 #
 #   bin/collect-release-assets.sh <artifacts-dir> <staging-dir>
+#   bin/collect-release-assets.sh --verify-sums <staging-dir>
 #
 # 只收 `release-*` 前缀的 artifact。`store-android-aab` 故意排除：AAB 是
 # Play Store 的上传格式，终端用户下载了装不上，放进公开下载列表只会造成困惑。
-#
-# ## 为什么这段逻辑要单独成脚本
-#
-# 它原来是内联在 release.yml 里的一段 shell。内联的代码没法在本地跑，于是它带
-# 着两个 bug 上线了，直到第一次真实排练发版才炸：
-#
-#   1. 暂存目录写死叫 `assets`——**仓库自己就有一个 `assets/` 目录**（Flutter
-#      的字体/图片/规则集）。checkout 之后 `mkdir -p assets` 直接复用了它，
-#      于是 `gh release upload assets/*` 撞上 `assets/fonts` 这个目录，报
-#      "read assets/fonts: is a directory" 而失败。
-#   2. 更糟的是产物计数：`find assets -type f` 数到 22 个文件，其中只有 5 个是
-#      真产物，其余 17 个是仓库资源。那条"一个平台的产物都没有就不发布空
-#      release"的守卫因此**完全失效**——四个平台全挂它也会照发一个装满字体
-#      文件的 release。
-#
-# 所以这里有两道防线，而不是只挑一个"更干净的目录名"：调用方传 $RUNNER_TEMP
-# 下的路径（结构上不可能和仓库内容重名），脚本自己再拒绝任何非空的暂存目录。
-# 第二道防线不依赖调用方选对路径。
+# 收集后按文件名强校验四平台主包全部在列，防止任一端静默缺包。
 set -euo pipefail
-
-ARTIFACTS="${1:?用法: bin/collect-release-assets.sh <artifacts-dir> <staging-dir>}"
-STAGING="${2:?用法: bin/collect-release-assets.sh <artifacts-dir> <staging-dir>}"
 
 log() { printf '\033[0;32m[collect]\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[0;31m[collect]\033[0m %s\n' "$*" >&2; exit 1; }
+
+REQUIRED_PATTERNS=(
+  'ClashMiao-Android-arm64-v8a-*.apk'
+  'ClashMiao-macOS-universal-*.dmg'
+  'ClashMiao-Windows-x64-*-Setup.exe'
+  'clashmiao_*_amd64.deb'
+)
+
+verify_sums() {
+  local staging="$1" sums_file pat line_ok
+  [ -d "$staging" ] || die "找不到暂存目录：$staging"
+  sums_file="$staging/SHA256SUMS.txt"
+  [ -s "$sums_file" ] || die "缺少或空的 SHA256SUMS.txt：$sums_file"
+
+  (
+    cd "$staging"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c SHA256SUMS.txt
+    else
+      shasum -a 256 -c SHA256SUMS.txt
+    fi
+  ) >&2 || die "SHA256SUMS.txt 哈希校验失败"
+
+  for pat in "${REQUIRED_PATTERNS[@]}"; do
+    # shellcheck disable=SC2001
+    local regex
+    regex="$(printf '%s' "$pat" | sed 's/[.[\^$+?(){}|]/\\&/g; s/\*/.*/g')"
+    line_ok="$(awk '{print $2}' "$sums_file" | grep -E "^${regex}$" || true)"
+    [ -n "$line_ok" ] || die "SHA256SUMS.txt 缺少主包条目：${pat}"
+  done
+  log "SHA256SUMS.txt 四平台主包哈希核验通过"
+}
+
+if [ "${1:-}" = "--verify-sums" ]; then
+  [ $# -eq 2 ] || die "用法: bin/collect-release-assets.sh --verify-sums <staging-dir>"
+  verify_sums "$2"
+  exit 0
+fi
+
+ARTIFACTS="${1:?用法: bin/collect-release-assets.sh <artifacts-dir> <staging-dir>}"
+STAGING="${2:?用法: bin/collect-release-assets.sh <artifacts-dir> <staging-dir>}"
 
 [ -d "$ARTIFACTS" ] || die "找不到 artifact 目录：$ARTIFACTS"
 
@@ -64,8 +86,15 @@ done
 COUNT="$(find "$STAGING" -maxdepth 1 -type f | wc -l | tr -d ' ')"
 [ "$COUNT" -gt 0 ] || die "一个平台的产物都没有，不发布空 release"
 
-log "收到 $COUNT 个文件："
-find "$STAGING" -maxdepth 1 -type f -printf '  %f (%s bytes)\n' | sort >&2
+for pat in "${REQUIRED_PATTERNS[@]}"; do
+  found="$(find "$STAGING" -maxdepth 1 -type f -name "$pat" -print -quit)"
+  [ -n "$found" ] || die "缺少必需的平台主包：${pat}"
+done
+
+log "收到 $COUNT 个文件（四平台主包齐全）："
+find "$STAGING" -maxdepth 1 -type f | sort | while IFS= read -r p; do
+  printf '  %s (%s bytes)\n' "$(basename "$p")" "$(wc -c < "$p" | tr -d ' ')" >&2
+done
 
 # 只有这一行走 stdout，方便调用方 `COUNT=$(...)`。
 echo "$COUNT"

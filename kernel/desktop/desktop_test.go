@@ -1,0 +1,225 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type mockSysProxyRunner struct {
+	mu      sync.Mutex
+	calls   []string
+	handler func(name string, args []string) (string, error)
+}
+
+func (m *mockSysProxyRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	cmd := name + " " + strings.Join(args, " ")
+	m.mu.Lock()
+	m.calls = append(m.calls, cmd)
+	h := m.handler
+	m.mu.Unlock()
+	if h != nil {
+		return h(name, args)
+	}
+	return "", nil
+}
+
+func freeLoopbackPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	return port
+}
+
+func TestDesktopRuntimeLifecycleAndSysproxyRestore(t *testing.T) {
+	dir := t.TempDir()
+	baseDir := filepath.Join(dir, "base")
+	workDir := filepath.Join(dir, "work")
+	tempDir := filepath.Join(dir, "temp")
+
+	var (
+		mu       sync.Mutex
+		statuses []string
+		statsCh  = make(chan string, 16)
+		groupsCh = make(chan string, 16)
+	)
+	post := func(port int64, msg string) {
+		switch port {
+		case 100:
+			var s struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(msg), &s) == nil {
+				mu.Lock()
+				statuses = append(statuses, s.Status)
+				mu.Unlock()
+			}
+		case 101:
+			select {
+			case statsCh <- msg:
+			default:
+			}
+		case 102:
+			select {
+			case groupsCh <- msg:
+			default:
+			}
+		}
+	}
+
+	runner := &mockSysProxyRunner{
+		handler: func(_ string, args []string) (string, error) {
+			if args[0] == "-listallnetworkservices" {
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n", nil
+			}
+			if args[0] == "-getwebproxy" {
+				return "Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n", nil
+			}
+			if args[0] == "-getsecurewebproxy" {
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			}
+			if args[0] == "-getsocksfirewallproxy" {
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			}
+			if args[0] == "-getautoproxyurl" {
+				return "URL: (null)\nEnabled: No\n", nil
+			}
+			return "", nil
+		},
+	}
+
+	r := newDesktopRuntime("darwin", runner, post)
+	if err := r.Setup(baseDir, workDir, tempDir, 100, false); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	// 准备最小订阅与选项（注意测试中混合入站不要真正调 OS SetSystemProxy，仅测 GenerateConfig 下是否开启；
+	// 然后把 Start 的 mock runner + 非 set_system_proxy 或 BeforeStart/Restore 验证串联）
+	rawSub := filepath.Join(dir, "sub.json")
+	profilePath := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(rawSub, []byte(`{"outbounds":[{"type":"shadowsocks","tag":"node-1","server":"127.0.0.1","server_port":8388,"method":"aes-128-gcm","password":"x"},{"type":"shadowsocks","tag":"node-2","server":"127.0.0.1","server_port":8389,"method":"aes-128-gcm","password":"y"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Parse(profilePath, rawSub, false); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	p1 := freeLoopbackPort(t)
+	optsWithSysProxy := `{"mixed-port":` + itoa(p1) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":true}`
+	if err := r.ChangeConfigOptions(optsWithSysProxy); err != nil {
+		t.Fatalf("ChangeConfigOptions(sysproxy): %v", err)
+	}
+	gen, err := r.GenerateConfig(profilePath)
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+	if !strings.Contains(gen, `"set_system_proxy": true`) || !strings.Contains(gen, "box.log") || strings.Contains(gen, "override_android_vpn") {
+		t.Fatalf("GenerateConfig desktop fields mismatch:\n%s", gen)
+	}
+
+	// 真实启动测试不在单测里改宿主真实 OS 代理：关闭 SetSystemProxy 起服务，另外测 proxyGuard 独立快照恢复
+	p2 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p2) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatalf("ChangeConfigOptions: %v", err)
+	}
+	// 先模拟启动前有代理 7890
+	if err := r.proxyGuard.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart: %v", err)
+	}
+
+	if err := r.Start(profilePath, false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := r.Start(profilePath, false); err == nil || !strings.Contains(err.Error(), "instance not stopped") {
+		t.Fatalf("second Start = %v, want 'instance not stopped'", err)
+	}
+
+	// 确认 box.log 已生成（桌面 log.output 生效）
+	if _, err := os.Stat(filepath.Join(workDir, "box.log")); err != nil {
+		t.Fatalf("expected box.log to exist in workingDir: %v", err)
+	}
+
+	if err := r.StartCommandClient(cmdStats, 101); err != nil {
+		t.Fatalf("StartCommandClient(stats): %v", err)
+	}
+	if err := r.StartCommandClient(cmdGroups, 102); err != nil {
+		t.Fatalf("StartCommandClient(groups): %v", err)
+	}
+
+	select {
+	case msg := <-statsCh:
+		var m map[string]any
+		if err := json.Unmarshal([]byte(msg), &m); err != nil {
+			t.Fatalf("invalid stats json %q: %v", msg, err)
+		}
+		for _, k := range []string{"connections-in", "connections-out", "uplink", "downlink", "uplink-total", "downlink-total"} {
+			if _, ok := m[k]; !ok {
+				t.Errorf("stats json missing key %q: %s", k, msg)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for stats frame")
+	}
+
+	select {
+	case msg := <-groupsCh:
+		var gs []desktopGroupWire
+		if err := json.Unmarshal([]byte(msg), &gs); err != nil || len(gs) == 0 {
+			t.Fatalf("invalid groups json %q: %v", msg, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for groups frame")
+	}
+
+	if err := r.SelectOutbound("select", "node-2"); err != nil {
+		t.Fatalf("SelectOutbound: %v", err)
+	}
+
+	// Restart 到新端口：不能破坏之前快照 7890
+	p3 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p3) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatalf("ChangeConfigOptions restart: %v", err)
+	}
+	if err := r.Restart(profilePath, false); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+
+	if err := r.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	runner.mu.Lock()
+	cmds := strings.Join(runner.calls, "\n")
+	runner.mu.Unlock()
+	if !strings.Contains(cmds, "networksetup -setwebproxy Wi-Fi 127.0.0.1 7890") {
+		t.Errorf("expected Stop to restore pre-existing proxy 7890, got:\n%s", cmds)
+	}
+
+	mu.Lock()
+	gotStatuses := strings.Join(statuses, ",")
+	mu.Unlock()
+	for _, want := range []string{"Starting", "Started", "Stopping", "Stopped"} {
+		if !strings.Contains(gotStatuses, want) {
+			t.Errorf("status sequence %q missing %q", gotStatuses, want)
+		}
+	}
+
+	// 仅抑制未使用 import runtime 告警（保留给实际 c-shared goos 传参）
+	_ = runtime.GOOS
+}
+
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

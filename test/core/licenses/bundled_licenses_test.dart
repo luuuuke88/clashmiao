@@ -31,13 +31,13 @@ void main() {
     );
   });
 
-  test('sing-box：随包版本 v1.8.9 的 GPL-3.0-or-later 与名称附加条件，链接固定到该 tag', () async {
+  test('sing-box：随包版本 v1.14.8 的 GPL-3.0-or-later 与名称附加条件，链接固定到该 tag', () async {
     final text = (await _registered())[singBoxLicensePackage]!;
     expect(text, contains('GPL-3.0-or-later'));
-    expect(text, contains('v1.8.9'));
+    expect(text, contains('v1.14.8'));
     expect(
       text,
-      contains('https://github.com/SagerNet/sing-box/blob/v1.8.9/LICENSE'),
+      contains('https://github.com/SagerNet/sing-box/blob/v1.14.8/LICENSE'),
     );
     expect(text, contains('may use the name of the application'));
     // 不再指向会变的分支。

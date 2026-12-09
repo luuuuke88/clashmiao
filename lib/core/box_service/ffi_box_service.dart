@@ -29,21 +29,21 @@ const kInstanceNotStopped = 'instance not stopped';
 /// 看到最终结果。返回空字符串表示成功，否则是最后一次的错误文本。
 @visibleForTesting
 Future<String> startWithStopRetry({
-  required String Function() start,
-  required String Function() stop,
+  required FutureOr<String> Function() start,
+  required FutureOr<String> Function() stop,
   Future<void> Function(Duration) delay = Future<void>.delayed,
   Duration settle = const Duration(milliseconds: 500),
 }) async {
-  final first = start();
+  final first = await start();
   if (!first.contains(kInstanceNotStopped)) return first;
-  final stopErr = stop();
+  final stopErr = await stop();
   if (stopErr.isNotEmpty) {
     // 停不掉就不再盲目重试：把原始启动错误交给上层。
     debugPrint('start 重试前 stop 失败: $stopErr');
     return first;
   }
   await delay(settle);
-  return start();
+  return await start();
 }
 
 /// FFI 函数签名定义
@@ -116,25 +116,60 @@ typedef StartCommandClientDart = Pointer<Char> Function(int, int);
 typedef StopCommandClientNative = Pointer<Char> Function(Int32);
 typedef StopCommandClientDart = Pointer<Char> Function(int);
 
+typedef FreeStringNative = Void Function(Pointer<Char>);
+typedef FreeStringDart = void Function(Pointer<Char>);
+
+String _resolveLibraryPath() {
+  if (Platform.isWindows) return p.join('', 'libcore.dll');
+  if (Platform.isMacOS) return p.join('', 'libcore.dylib');
+  return p.join('', 'libcore.so');
+}
+
+T _withCString<T>(String value, T Function(Pointer<Char> ptr) fn) {
+  final ptr = value.toNativeUtf8();
+  try {
+    return fn(ptr.cast());
+  } finally {
+    malloc.free(ptr);
+  }
+}
+
+String _takeAndFree(FreeStringDart freeStr, Pointer<Char> Function() call) {
+  final ptr = call();
+  if (ptr == nullptr) return '';
+  try {
+    return ptr.cast<Utf8>().toDartString();
+  } finally {
+    freeStr(ptr);
+  }
+}
+
+T _withNativeLib<T>(
+  String libPath,
+  T Function(DynamicLibrary lib, FreeStringDart freeStr) fn,
+) {
+  final lib = DynamicLibrary.open(libPath);
+  final freeStr = lib.lookupFunction<FreeStringNative, FreeStringDart>(
+    'freeString',
+  );
+  return fn(lib, freeStr);
+}
+
 /// 桌面端 FFI 实现
 ///
 /// macOS/Windows/Linux 通过 dart:ffi 直接加载 sing-box 动态库
 class FFIBoxService implements BoxService, DisposableBoxService {
   late final DynamicLibrary _lib;
+  late final String _libPath;
 
   late final SetupDart _setup;
-  late final StartDart _start;
-  late final StopDart _stop;
-  late final RestartDart _restart;
-  late final ParseDart _parse;
-  late final GenerateConfigDart _generateConfig;
-  late final GenerateWarpConfigDart _generateWarpConfig;
   late final SelectOutboundDart _selectOutbound;
   late final UrlTestDart _urlTest;
   late final SetupOnceDart _setupOnce;
   late final StartCommandClientDart _startCommandClient;
   late final StopCommandClientDart _stopCommandClient;
   late final ChangeConfigOptionsDart _changeConfigOptions;
+  late final FreeStringDart _freeString;
 
   late final ValueStream<BoxStatus> _status;
   late final ReceivePort _statusReceiver;
@@ -151,32 +186,13 @@ class FFIBoxService implements BoxService, DisposableBoxService {
 
   /// 加载动态库
   void _loadLibrary() {
-    String libPath = '';
-    if (Platform.isWindows) {
-      libPath = p.join(libPath, 'libcore.dll');
-    } else if (Platform.isMacOS) {
-      libPath = p.join(libPath, 'libcore.dylib');
-    } else {
-      libPath = p.join(libPath, 'libcore.so');
-    }
-    _lib = DynamicLibrary.open(libPath);
+    _libPath = _resolveLibraryPath();
+    _lib = DynamicLibrary.open(_libPath);
 
     _setupOnce = _lib.lookupFunction<SetupOnceNative, SetupOnceDart>(
       'setupOnce',
     );
     _setup = _lib.lookupFunction<SetupNative, SetupDart>('setup');
-    _start = _lib.lookupFunction<StartNative, StartDart>('start');
-    _stop = _lib.lookupFunction<StopNative, StopDart>('stop');
-    _restart = _lib.lookupFunction<RestartNative, RestartDart>('restart');
-    _parse = _lib.lookupFunction<ParseNative, ParseDart>('parse');
-    _generateConfig = _lib
-        .lookupFunction<GenerateConfigNative, GenerateConfigDart>(
-          'generateConfig',
-        );
-    _generateWarpConfig = _lib
-        .lookupFunction<GenerateWarpConfigNative, GenerateWarpConfigDart>(
-          'generateWarpConfig',
-        );
     _selectOutbound = _lib
         .lookupFunction<SelectOutboundNative, SelectOutboundDart>(
           'selectOutbound',
@@ -194,6 +210,9 @@ class FFIBoxService implements BoxService, DisposableBoxService {
         .lookupFunction<ChangeConfigOptionsNative, ChangeConfigOptionsDart>(
           'changeConfigOptions',
         );
+    _freeString = _lib.lookupFunction<FreeStringNative, FreeStringDart>(
+      'freeString',
+    );
   }
 
   @override
@@ -214,22 +233,35 @@ class FFIBoxService implements BoxService, DisposableBoxService {
 
   @override
   Future<void> changeConfigOptions(String jsonOptions) async {
-    final err = _changeConfigOptions(jsonOptions.toNativeUtf8().cast())
-        .cast<Utf8>()
-        .toDartString();
+    final err = _withCString(
+      jsonOptions,
+      (optPtr) => _takeAndFree(_freeString, () => _changeConfigOptions(optPtr)),
+    );
     if (err.isNotEmpty) throw Exception('changeConfigOptions failed: $err');
   }
 
   @override
   Future<void> setup(AppDirectories directories, {bool debug = false}) async {
     _setupOnce(NativeApi.initializeApiDLData);
-    final err = _setup(
-      directories.baseDir.path.toNativeUtf8().cast(),
-      directories.workingDir.path.toNativeUtf8().cast(),
-      directories.tempDir.path.toNativeUtf8().cast(),
-      _statusReceiver.sendPort.nativePort,
-      debug ? 1 : 0,
-    ).cast<Utf8>().toDartString();
+    final err = _withCString(
+      directories.baseDir.path,
+      (basePtr) => _withCString(
+        directories.workingDir.path,
+        (workPtr) => _withCString(
+          directories.tempDir.path,
+          (tempPtr) => _takeAndFree(
+            _freeString,
+            () => _setup(
+              basePtr,
+              workPtr,
+              tempPtr,
+              _statusReceiver.sendPort.nativePort,
+              debug ? 1 : 0,
+            ),
+          ),
+        ),
+      ),
+    );
 
     if (err.isNotEmpty) {
       throw Exception('setup failed: $err');
@@ -259,11 +291,22 @@ class FFIBoxService implements BoxService, DisposableBoxService {
     String tempPath, {
     bool debug = false,
   }) async {
-    final err = _parse(
-      path.toNativeUtf8().cast(),
-      tempPath.toNativeUtf8().cast(),
-      debug ? 1 : 0,
-    ).cast<Utf8>().toDartString();
+    final libPath = _libPath;
+    final err = await Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final parseFn = lib.lookupFunction<ParseNative, ParseDart>('parse');
+        return _withCString(
+          path,
+          (outPtr) => _withCString(
+            tempPath,
+            (inPtr) => _takeAndFree(
+              freeStr,
+              () => parseFn(outPtr, inPtr, debug ? 1 : 0),
+            ),
+          ),
+        );
+      }),
+    );
 
     if (err.isNotEmpty) return err;
     return null;
@@ -271,47 +314,77 @@ class FFIBoxService implements BoxService, DisposableBoxService {
 
   @override
   Future<void> start(String configPath, {String name = ''}) async {
-    String startOnce() =>
-        _start(configPath.toNativeUtf8().cast(), 0).cast<Utf8>().toDartString();
-
-    final err = await startWithStopRetry(
-      start: startOnce,
-      stop: () => _stop().cast<Utf8>().toDartString(),
+    final libPath = _libPath;
+    Future<String> startOnce() => Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final startFn = lib.lookupFunction<StartNative, StartDart>('start');
+        return _withCString(
+          configPath,
+          (cfgPtr) => _takeAndFree(freeStr, () => startFn(cfgPtr, 0)),
+        );
+      }),
     );
+
+    Future<String> stopOnce() => Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final stopFn = lib.lookupFunction<StopNative, StopDart>('stop');
+        return _takeAndFree(freeStr, () => stopFn());
+      }),
+    );
+
+    final err = await startWithStopRetry(start: startOnce, stop: stopOnce);
     if (err.isNotEmpty) throw BoxServiceException('start', err);
   }
 
   @override
   Future<void> stop() async {
-    final err = _stop().cast<Utf8>().toDartString();
+    final libPath = _libPath;
+    final err = await Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final stopFn = lib.lookupFunction<StopNative, StopDart>('stop');
+        return _takeAndFree(freeStr, () => stopFn());
+      }),
+    );
     if (err.isNotEmpty) throw BoxServiceException('stop', err);
   }
 
   @override
   Future<void> restart(String configPath, {String name = ''}) async {
-    final err = _restart(
-      configPath.toNativeUtf8().cast(),
-      0,
-    ).cast<Utf8>().toDartString();
+    final libPath = _libPath;
+    final err = await Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final restartFn = lib.lookupFunction<RestartNative, RestartDart>(
+          'restart',
+        );
+        return _withCString(
+          configPath,
+          (cfgPtr) => _takeAndFree(freeStr, () => restartFn(cfgPtr, 0)),
+        );
+      }),
+    );
 
     if (err.isNotEmpty) throw BoxServiceException('restart', err);
   }
 
   @override
   Future<void> selectOutbound(String groupTag, String outboundTag) async {
-    final err = _selectOutbound(
-      groupTag.toNativeUtf8().cast(),
-      outboundTag.toNativeUtf8().cast(),
-    ).cast<Utf8>().toDartString();
+    final err = _withCString(
+      groupTag,
+      (gPtr) => _withCString(
+        outboundTag,
+        (oPtr) => _takeAndFree(_freeString, () => _selectOutbound(gPtr, oPtr)),
+      ),
+    );
 
     if (err.isNotEmpty) throw BoxServiceException('selectOutbound', err);
   }
 
   @override
   Future<void> urlTest(String groupTag) async {
-    final err = _urlTest(groupTag.toNativeUtf8().cast())
-        .cast<Utf8>()
-        .toDartString();
+    final err = _withCString(
+      groupTag,
+      (gPtr) => _takeAndFree(_freeString, () => _urlTest(gPtr)),
+    );
     if (err.isNotEmpty) throw BoxServiceException('urlTest', err);
   }
 
@@ -329,7 +402,7 @@ class FFIBoxService implements BoxService, DisposableBoxService {
     final stream = receiver
         .asBroadcastStream(
           onCancel: (_) {
-            _stopCommandClient(1).cast<Utf8>().toDartString();
+            _takeAndFree(_freeString, () => _stopCommandClient(1));
             receiver.close();
             _statsStream = null;
           },
@@ -341,10 +414,10 @@ class FFIBoxService implements BoxService, DisposableBoxService {
           return BoxStats.empty;
         });
 
-    final err = _startCommandClient(
-      1,
-      receiver.sendPort.nativePort,
-    ).cast<Utf8>().toDartString();
+    final err = _takeAndFree(
+      _freeString,
+      () => _startCommandClient(1, receiver.sendPort.nativePort),
+    );
     if (err.isNotEmpty) throw Exception('watchStats failed: $err');
 
     return _statsStream = stream;
@@ -358,7 +431,7 @@ class FFIBoxService implements BoxService, DisposableBoxService {
     final stream = receiver
         .asBroadcastStream(
           onCancel: (_) {
-            _stopCommandClient(5).cast<Utf8>().toDartString();
+            _takeAndFree(_freeString, () => _stopCommandClient(5));
             receiver.close();
             _groupsStream = null;
           },
@@ -374,10 +447,10 @@ class FFIBoxService implements BoxService, DisposableBoxService {
         });
 
     try {
-      final err = _startCommandClient(
-        5,
-        receiver.sendPort.nativePort,
-      ).cast<Utf8>().toDartString();
+      final err = _takeAndFree(
+        _freeString,
+        () => _startCommandClient(5, receiver.sendPort.nativePort),
+      );
       if (err.isNotEmpty) throw Exception('watchGroups failed: $err');
     } catch (e) {
       receiver.close();
@@ -389,9 +462,19 @@ class FFIBoxService implements BoxService, DisposableBoxService {
 
   @override
   Future<String?> generateFullConfig(String path) async {
-    final response = _generateConfig(path.toNativeUtf8().cast())
-        .cast<Utf8>()
-        .toDartString();
+    final libPath = _libPath;
+    final response = await Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final genFn = lib
+            .lookupFunction<GenerateConfigNative, GenerateConfigDart>(
+              'generateConfig',
+            );
+        return _withCString(
+          path,
+          (pathPtr) => _takeAndFree(freeStr, () => genFn(pathPtr)),
+        );
+      }),
+    );
     if (response.startsWith('error')) {
       return null;
     }
@@ -404,11 +487,28 @@ class FFIBoxService implements BoxService, DisposableBoxService {
     String? previousAccountId,
     String? previousAccessToken,
   }) async {
-    final response = _generateWarpConfig(
-      licenseKey.toNativeUtf8().cast(),
-      (previousAccountId ?? '').toNativeUtf8().cast(),
-      (previousAccessToken ?? '').toNativeUtf8().cast(),
-    ).cast<Utf8>().toDartString();
+    final libPath = _libPath;
+    final prevId = previousAccountId ?? '';
+    final prevToken = previousAccessToken ?? '';
+    final response = await Isolate.run(
+      () => _withNativeLib(libPath, (lib, freeStr) {
+        final warpFn = lib
+            .lookupFunction<GenerateWarpConfigNative, GenerateWarpConfigDart>(
+              'generateWarpConfig',
+            );
+        return _withCString(
+          licenseKey,
+          (kPtr) => _withCString(
+            prevId,
+            (idPtr) => _withCString(
+              prevToken,
+              (tokPtr) =>
+                  _takeAndFree(freeStr, () => warpFn(kPtr, idPtr, tokPtr)),
+            ),
+          ),
+        );
+      }),
+    );
     if (response.startsWith('error')) {
       return null;
     }

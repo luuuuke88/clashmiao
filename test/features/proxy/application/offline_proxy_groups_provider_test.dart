@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clashmiao/core/box_service/box_providers.dart';
+import 'package:clashmiao/core/box_service/stub_box_service.dart';
 import 'package:clashmiao/core/logger/app_logger.dart';
 import 'package:clashmiao/features/proxy/application/offline_proxy_groups_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 /// 订阅配置：自带一个叫 `proxy` 的 selector（运行时会被内核丢掉重建）。
 final _profile = jsonEncode({
@@ -116,5 +119,15 @@ void main() {
       compile: (_) async => throw _ThrowingError(),
     );
     expect(groups.map((g) => g.tag), ['proxy']);
+  });
+
+  test('runtimeConfigCompilerProvider 在桌面与移动端全平台启用，委托给 BoxService', () async {
+    final container = ProviderContainer(
+      overrides: [boxServiceProvider.overrideWithValue(StubBoxService())],
+    );
+    addTearDown(container.dispose);
+
+    final compiler = container.read(runtimeConfigCompilerProvider);
+    expect(compiler, isNotNull);
   });
 }

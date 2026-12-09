@@ -80,23 +80,23 @@ Stream<LicenseEntry> _bundledLicenses() async* {
     '''sing-box: the universal proxy platform
 https://github.com/SagerNet/sing-box
 
-ClashMiao 使用 sing-box（随包版本 v1.8.9）作为代理内核，以原生库形式随应用分发。
+ClashMiao 使用 sing-box（随包版本 v1.14.8）作为代理内核，以原生库形式随应用分发。
 
 许可证：GNU General Public License 第 3 版，或（由您选择）其后任一版本
 （GPL-3.0-or-later），并附带一条附加条件：衍生作品未经事先同意，不得使用
 该应用的名称或暗示与其有关联。
 许可证原文（对应随包版本）：
-https://github.com/SagerNet/sing-box/blob/v1.8.9/LICENSE
+https://github.com/SagerNet/sing-box/blob/v1.14.8/LICENSE
 GPL-3.0 全文：https://www.gnu.org/licenses/gpl-3.0.html
 
-ClashMiao uses sing-box (shipped version v1.8.9) as its proxy core, distributed
+ClashMiao uses sing-box (shipped version v1.14.8) as its proxy core, distributed
 with the app as a native library.
 
 License: GNU General Public License version 3, or (at your option) any later
 version (GPL-3.0-or-later), with one additional condition: no derivative work
 may use the name of the application or imply association with it without prior
 consent. The license text for the shipped version:
-https://github.com/SagerNet/sing-box/blob/v1.8.9/LICENSE
+https://github.com/SagerNet/sing-box/blob/v1.14.8/LICENSE
 Full text of the GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html''',
   );
 

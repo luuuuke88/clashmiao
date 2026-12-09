@@ -30,7 +30,7 @@ jobs:
   public-links:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bin/check-public-links.sh
       # libcore 下载校验：校验和文件必须覆盖 ci / release / fetch-libcore.sh 里在用的每个 tag，
       # 并跑一遍 fetch-libcore.sh 的篡改/缺条目用例（假 gh，不联网）。
@@ -52,12 +52,12 @@ jobs:
   kernel-apple:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 放行门用例（逐成员平台核对）
         run: bash tools/kernel/build-apple.test.sh
       - name: 构建 Libcore.xcframework（含放行门）
         run: OUT_DIR="$RUNNER_TEMP/kernel-apple" tools/kernel/build-apple.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Libcore.xcframework
           path: |
@@ -68,7 +68,7 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -89,7 +89,7 @@ jobs:
   test-unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -118,7 +118,7 @@ jobs:
             }' coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
       - name: 上传覆盖率原始数据
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-test-coverage
           path: coverage/lcov.info
@@ -130,7 +130,7 @@ jobs:
   test-android-unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-android-build
       - uses: subosito/flutter-action@v2
         with:
@@ -153,7 +153,7 @@ jobs:
             sleep 15
           done
           exit 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: android-unit-test-reports
@@ -163,7 +163,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [analyze, test-unit, test-android-unit, kernel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-android-build
       - uses: subosito/flutter-action@v2
         with:
@@ -181,7 +181,7 @@ jobs:
       - run: flutter build apk --release --target-platform android-arm64
         env:
           ORG_GRADLE_PROJECT_allowDebugSigning: "true"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
@@ -192,7 +192,7 @@ jobs:
     runs-on: macos-15
     needs: [analyze, test-unit]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -216,7 +216,7 @@ jobs:
             --app-drop-link 400 200 \
             "build/ClashMiao-macOS-arm64.dmg" \
             "build/macos/Build/Products/Release/ClashMiao.app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-macos-arm64-dmg
           path: build/ClashMiao-macOS-arm64.dmg
@@ -228,7 +228,7 @@ jobs:
     runs-on: macos-latest
     needs: [analyze, test-unit]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -250,7 +250,7 @@ jobs:
     runs-on: windows-latest
     needs: [analyze, test-unit]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -294,11 +294,11 @@ jobs:
           Write-Host "Verified: $bundled"
           New-Item -ItemType Directory -Force -Path build/release/windows-bundle | Out-Null
           Copy-Item -Path (Join-Path $exe.Directory.FullName '*') -Destination build/release/windows-bundle -Recurse -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-windows-release
           path: build/release/windows-bundle/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-windows-installer
           path: build/installer/ClashMiao-Windows-x64-Setup.exe
@@ -309,7 +309,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [analyze, test-unit]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update -y && sudo apt-get install -y ninja-build libgtk-3-dev libx11-dev libxi-dev libcurl4-openssl-dev
       - uses: subosito/flutter-action@v2
         with:
@@ -334,7 +334,7 @@ jobs:
             echo "libcore.so is missing expected FFI symbols"; exit 1
           }
           echo "Verified: $bundled with required FFI exports"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-linux-release
           path: build/linux/x64/release/bundle/
@@ -353,7 +353,7 @@ jobs:
     timeout-minutes: 20
     if: ${{ vars.ENABLE_SMOKE == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -382,7 +382,7 @@ jobs:
     timeout-minutes: 15
     if: ${{ vars.ENABLE_SMOKE == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update -y && sudo apt-get install -y ninja-build libgtk-3-dev libx11-dev libxi-dev libcurl4-openssl-dev xvfb curl
       - uses: subosito/flutter-action@v2
         with:
@@ -412,7 +412,7 @@ jobs:
     timeout-minutes: 20
     if: ${{ vars.ENABLE_SMOKE == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -446,7 +446,7 @@ jobs:
     if: ${{ vars.ENABLE_SMOKE == 'true' }}
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Free disk space (remove unused SDK components before emulator)
         run: |
           sudo rm -rf /usr/local/lib/android/sdk/ndk

@@ -413,7 +413,7 @@ void main() {
       final plan2 = h.engine.prepare(_backup(ids: ['c'], active: 'c'));
       await (await r.restore(h.engine, plan2)).backfill;
       await r.backfill(['c']);
-      expect(bare.exists(connectionControllerProvider), isFalse);
+      expect(bare.read(connectionControllerProvider.exists), isFalse);
     });
 
     test('补拉到激活订阅后的重连走控制器 applyConfig（默认接线）', () async {

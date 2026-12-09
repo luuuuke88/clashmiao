@@ -16,11 +16,11 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-android-build
       - name: Build Android libcore.aar (with 16KB & Java API gates)
         run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-android.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-android
           path: |
@@ -31,7 +31,7 @@ jobs:
   apple:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Apple platform gate self-tests
         run: bash tools/kernel/build-apple.test.sh
       - name: Build Libcore.xcframework (with shallow & Info.plist gates)
@@ -58,7 +58,7 @@ jobs:
             -only-testing:RunnerTests \
             CODE_SIGN_IDENTITY=- \
             CODE_SIGNING_REQUIRED=NO)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-apple
           path: |
@@ -69,10 +69,10 @@ jobs:
   macos:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build macOS universal libcore.dylib
         run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-macos
           path: |
@@ -83,7 +83,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build Linux amd64 libcore.so
         run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh linux
       - name: Smoke test candidate libcore.so via ctypes FFI
@@ -123,7 +123,7 @@ jobs:
               assert not cfg.startswith("error"), f"generateConfig failed: {cfg}"
               print("libcore.so FFI smoke OK")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-linux
           path: |
@@ -134,15 +134,15 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
           cache-dependency-path: kernel/go.sum
       - name: Build Windows amd64 libcore.dll
         shell: bash
         run: OUT_DIR="$RUNNER_TEMP/kernel" bash tools/kernel/build-desktop.sh windows
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-windows
           path: |
@@ -154,7 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [android, apple, macos, linux, windows]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -167,7 +167,7 @@ jobs:
           sha256sum libcore.aar Libcore.xcframework.zip libcore.dylib libcore.dll libcore.so | LC_ALL=C sort -k2 > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libcore-bundle
           path: |

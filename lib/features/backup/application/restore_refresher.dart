@@ -79,7 +79,7 @@ class RestoreRefresher {
   static Future<void> Function() _defaultReconnect(
     ProviderContainer container,
   ) => () async {
-    if (!container.exists(connectionControllerProvider)) return;
+    if (!container.read(connectionControllerProvider.exists)) return;
     await container.read(connectionControllerProvider.notifier).applyConfig();
   };
 
@@ -88,7 +88,7 @@ class RestoreRefresher {
   static ConfigChangePause? Function() _defaultPauseConfigChanges(
     ProviderContainer container,
   ) => () {
-    if (!container.exists(connectionControllerProvider)) return null;
+    if (!container.read(connectionControllerProvider.exists)) return null;
     return container
         .read(connectionControllerProvider.notifier)
         .pauseConfigChanges();

@@ -56,6 +56,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 ; 打开这个开关是同一个注册表键值，设置页读到的开关状态不会和安装器打架。
 ; uninsdeletevalue 保证卸载时把这个值删掉，不留垃圾。
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletevalue; Tasks: autostart
+; 仅注册 HKCU 独占 clashmiao:// 协议，避免抢占 clash/clashmeta/sing-box 协议。
+Root: HKCU; Subkey: "Software\Classes\clashmiao"; ValueType: string; ValueName: ""; ValueData: "URL:ClashMiao Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\clashmiao"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\clashmiao\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\clashmiao\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

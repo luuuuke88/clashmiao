@@ -69,10 +69,11 @@ Type=Application
 Name=ClashMiao
 GenericName=Proxy Client
 Comment=Cross-platform proxy client
-Exec=$APP_ID
+Exec=$APP_ID %u
 Icon=$APP_ID
 Terminal=false
 Categories=Network;
+MimeType=x-scheme-handler/clashmiao;
 StartupWMClass=clashmiao
 DESKTOP
 
@@ -90,6 +91,17 @@ Description: Cross-platform proxy client
  A proxy client with subscription management, latency testing and
  smart/global routing modes.
 CONTROL
+
+for hook in postinst postrm; do
+  cat > "$DEB_ROOT/DEBIAN/$hook" <<'HOOK'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+HOOK
+  chmod 0755 "$DEB_ROOT/DEBIAN/$hook"
+done
 
 DEB="$OUT/${APP_ID}_${VERSION}_amd64.deb"
 rm -f "$DEB"

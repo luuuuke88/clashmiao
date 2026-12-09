@@ -1,5 +1,6 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <app_links/app_links_plugin_c_api.h>
 #include <windows.h>
 
 #include "flutter_window.h"
@@ -37,7 +38,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   HANDLE single_instance_mutex =
       ::CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-    ActivateExistingInstance();
+    // 优先通过 app_links 转发当前命令行深链并激活已有窗口；失败时回退窗口激活。
+    if (!SendAppLinkToInstance()) {
+      ActivateExistingInstance();
+    }
     if (single_instance_mutex != nullptr) {
       ::CloseHandle(single_instance_mutex);
     }

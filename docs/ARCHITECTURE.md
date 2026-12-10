@@ -281,7 +281,7 @@ native 层依赖 `android/app/libs/libcore.aar`（由仓库内的 Go 模块 `ker
 
 ### 内核版本
 
-五端（Android、iOS、macOS、Windows、Linux）统一使用 **官方 sing-box v1.14.8**（Go 1.27 系列编译），全部由仓库内的 Go 模块 `kernel/` 构建并从单一不可变 GitHub Release tag `libcore-v1.14.8-r5`（环境变量 `LIBCORE_TAG`）拉取。`libclashmiao.so` 所有 LOAD 段按 16 KB（`2**14`）对齐，`Libcore.xcframework` 为浅层 iOS bundle 且由生产端 `tools/kernel/build-apple.sh` 写入并校验完整 `Info.plist`，桌面端由 `tools/kernel/build-desktop.sh` 编译 `libcore.dylib`（macOS 13.0+ universal）/ `libcore.dll` / `libcore.so` 并校验全部 14 个导出符号。旧 1.8.9 核的遗留脚本归档于 `tools/kernel/legacy/`（只用于极端回滚参考）。
+五端（Android、iOS、macOS、Windows、Linux）统一使用 **官方 sing-box v1.14.8**（Go 1.27 系列编译），全部由仓库内的 Go 模块 `kernel/` 构建并从单一不可变 GitHub Release tag `libcore-v1.14.8-r6`（环境变量 `LIBCORE_TAG`）拉取。`libclashmiao.so` 所有 LOAD 段按 16 KB（`2**14`）对齐，`Libcore.xcframework` 为浅层 iOS bundle 且由生产端 `tools/kernel/build-apple.sh` 写入并校验完整 `Info.plist`，桌面端由 `tools/kernel/build-desktop.sh` 编译 `libcore.dylib`（macOS 13.0+ universal）/ `libcore.dll` / `libcore.so` 并校验全部 14 个导出符号。旧 1.8.9 核的遗留脚本归档于 `tools/kernel/legacy/`（只用于极端回滚参考）。
 
 ### 内核模块 `kernel/`
 

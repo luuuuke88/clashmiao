@@ -21,7 +21,7 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.47.7'
   # 五端统一从同一个不可变 LIBCORE_TAG 拉取。
-  LIBCORE_TAG: libcore-v1.14.8-r1
+  LIBCORE_TAG: libcore-v1.14.8-r2
   LIBCORE_REPO: luuuuke88/clashmiao
 
 jobs:

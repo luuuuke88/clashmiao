@@ -27,10 +27,11 @@ jobs:
         run: |
           TAG="${INPUT_TAG:-$EVENT_TAG}"
           if [ -z "$TAG" ]; then
-            TAG="$(
-              gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName' |
-                grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true
+            PUBLISHED_TAGS="$(
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
             )"
+            TAG="$(printf '%s\n' "$PUBLISHED_TAGS" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
           fi
           [ -n "$TAG" ] || { echo "::notice::未找到已公开的客户端稳定版 Release（vX.Y.Z），跳过官网通知。"; exit 0; }
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

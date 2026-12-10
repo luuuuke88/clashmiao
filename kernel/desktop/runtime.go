@@ -282,9 +282,12 @@ func (r *desktopRuntime) Start(configPath string, disableMemoryLimit bool) error
 		_ = svc.CloseService()
 		svc.Close()
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = r.proxyGuard.RestoreOnStop(rctx)
+		restoreErr := r.proxyGuard.RestoreOnStop(rctx)
 		rcancel()
 		r.pushStatus("Stopped")
+		if restoreErr != nil {
+			return fmt.Errorf("%w; restore sysproxy: %w", err, restoreErr)
+		}
 		return err
 	}
 
@@ -364,9 +367,12 @@ func (r *desktopRuntime) Restart(configPath string, disableMemoryLimit bool) err
 			detached.Close()
 		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = r.proxyGuard.RestoreOnStop(rctx)
+		restoreErr := r.proxyGuard.RestoreOnStop(rctx)
 		rcancel()
 		r.pushStatus("Stopped")
+		if restoreErr != nil {
+			return fmt.Errorf("%w; restore sysproxy: %w", err, restoreErr)
+		}
 		return err
 	}
 	var modeRestoreErr error

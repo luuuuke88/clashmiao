@@ -376,7 +376,12 @@ class EmulatedKernelPort implements KernelPort {
       if (!exec.failed && _native is BoxStarted) _settle(exec);
       await exec.done.future;
     } catch (e) {
-      _abort(exec, _Fault(KernelFailureCode.startService, _describe(e)));
+      final desc = _describe(e);
+      if (desc.contains('restore sysproxy')) {
+        // 启动或热重载失败回滚时代理恢复失败：强制后续回收再调一次原生 stop() 重试还原。
+        _proxyRestorePending = true;
+      }
+      _abort(exec, _Fault(KernelFailureCode.startService, desc));
     }
     timer.cancel();
     _startExec = null;
@@ -518,6 +523,12 @@ class EmulatedKernelPort implements KernelPort {
       // 迟到的成功，或内核已停但清理/代理恢复报错：保留 failure 与待恢复标记后进入 stopped。
       if (error != null) {
         _proxyRestorePending = true;
+        if (_appliedSeq != seq && _desired == Desired.off) {
+          // 已有更新的断开请求重叠在途：保持 stopping 并续排一次原生 stop()，绝不提前把新 seq 判为成功。
+          _needsTeardown = true;
+          _commit();
+          return;
+        }
         if (_appliedSeq == seq) {
           _failure = KernelFailure(
             code: error.code,

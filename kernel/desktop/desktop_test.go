@@ -484,3 +484,76 @@ func TestDesktopRuntimeConcurrentSameCommandModeSwitchErrAndLogTruncate(t *testi
 		t.Fatalf("expected Stop retry to restore sysproxy cleanly, got: %v", err)
 	}
 }
+
+func TestDesktopRuntimeRollbackFailureSurfacesRestoreErrorForRetry(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	failRestore := true
+	runner := &mockSysProxyRunner{
+		handler: func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n", nil
+			case "-getwebproxy":
+				return "Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n", nil
+			case "-getsecurewebproxy", "-getsocksfirewallproxy":
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			case "-getautoproxyurl":
+				return "URL: (null)\nEnabled: No\n", nil
+			case "-setwebproxy", "-setwebproxystate":
+				mu.Lock()
+				shouldFail := failRestore
+				mu.Unlock()
+				if shouldFail {
+					return "", errors.New("rollback write locked")
+				}
+			}
+			return "", nil
+		},
+	}
+
+	r := newDesktopRuntime("darwin", runner, nil)
+	if err := r.Setup(filepath.Join(dir, "base"), filepath.Join(dir, "work"), filepath.Join(dir, "temp"), 0, false); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	rawSub := filepath.Join(dir, "sub.json")
+	profilePath := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(rawSub, []byte(`{"outbounds":[{"type":"shadowsocks","tag":"node-1","server":"127.0.0.1","server_port":8388,"method":"aes-128-gcm","password":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Parse(profilePath, rawSub, false); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := r.proxyGuard.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart: %v", err)
+	}
+	p1 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p1) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(profilePath, false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	busyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busyLn.Close()
+	busyPort := busyLn.Addr().(*net.TCPAddr).Port
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(busyPort) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = r.Restart(profilePath, false)
+	if err == nil || !strings.Contains(err.Error(), "restore sysproxy") {
+		t.Fatalf("expected Restart error containing 'restore sysproxy', got: %v", err)
+	}
+
+	mu.Lock()
+	failRestore = false
+	mu.Unlock()
+	if err := r.Stop(); err != nil {
+		t.Fatalf("expected Stop retry to restore sysproxy after rollback failure, got: %v", err)
+	}
+}

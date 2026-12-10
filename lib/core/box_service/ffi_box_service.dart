@@ -36,11 +36,11 @@ Future<String> startWithStopRetry({
 }) async {
   final first = await start();
   if (!first.contains(kInstanceNotStopped)) return first;
-  final stopErr = await stop();
-  if (stopErr.isNotEmpty) {
-    // 停不掉就不再盲目重试：把原始启动错误交给上层。
-    debugPrint('start 重试前 stop 失败: $stopErr');
-    return first;
+  final stopDetail = await stop();
+  if (stopDetail.isNotEmpty) {
+    // 停不掉或清理/恢复代理失败：必须透传 restore sysproxy 与清理错误，防止上层误判安全跳过还原。
+    debugPrint('start 重试前 stop 失败: $stopDetail');
+    return '$first; restore sysproxy: $stopDetail';
   }
   await delay(settle);
   return await start();

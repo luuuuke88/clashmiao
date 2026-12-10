@@ -3,8 +3,10 @@ import 'dart:math';
 
 import 'package:clashmiao/core/box_service/box_providers.dart';
 import 'package:clashmiao/core/box_service/emulated_kernel_port.dart';
+import 'package:clashmiao/core/box_service/ffi_box_service.dart';
 import 'package:clashmiao/core/box_service/kernel_port.dart';
 import 'package:clashmiao/core/box_service/model/box_alert.dart';
+import 'package:clashmiao/core/box_service/model/box_service_exception.dart';
 import 'package:clashmiao/core/box_service/model/box_status.dart';
 import 'package:clashmiao/core/box_service/model/outbound.dart';
 import 'package:clashmiao/core/box_service/kernel_port_provider.dart';
@@ -2846,6 +2848,113 @@ void main() {
         fa.flushMicrotasks();
       });
     });
+
+    test(
+      'startWithStopRetry 旧实例清理报错后保留待恢复状态，后续 disconnect 重试 stop 才清脏标记',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final seeded = await seededProfileStore(prefs, const [
+          ProfileEntity(
+            id: 'p1',
+            name: 'P-p1',
+            url: 'https://example.invalid/p1',
+            active: true,
+          ),
+        ]);
+        fakeAsync((fa) {
+          final fakeZoneStore = ProfileStore(
+            prefs: prefs,
+            configDir: seeded.configDir,
+          );
+          final box = _RetryStopBox();
+          final ePort = EmulatedKernelPort(
+            box,
+            epochGenerator: () => 'desktop-test',
+          );
+          final clk = fa.getClock(DateTime.utc(2026, 1, 1, 12));
+          final container = ProviderContainer(
+            overrides: [
+              liveGroupsProvider.overrideWith((_) => const Stream.empty()),
+              sharedPreferencesProvider.overrideWith(
+                (_) => Future.value(prefs),
+              ),
+              profileStoreProvider.overrideWith(
+                (_) => Future.value(fakeZoneStore),
+              ),
+              kernelPortProvider.overrideWithValue(ePort),
+              connectionClockProvider.overrideWithValue(clk.now),
+              isDesktopPlatformProvider.overrideWithValue(true),
+              connectionLauncherProvider.overrideWith(
+                (ref) => _FakeLauncher(ref),
+              ),
+              hapticServiceProvider.overrideWith((ref) => _FakeHaptic(ref)),
+              storeReviewServiceProvider.overrideWith(
+                (ref) => _FakeReview(ref),
+              ),
+              fatalFailureReporterProvider.overrideWithValue((_) {}),
+              egressProbeFetchProvider.overrideWithValue(
+                () => Completer<EgressIpResult>().future,
+              ),
+              activeProfileProvider.overrideWith(
+                (ref) async => const ProfileEntity(
+                  id: 'p1',
+                  name: 'P-p1',
+                  url: 'https://example.invalid/p1',
+                  active: true,
+                ),
+              ),
+            ],
+          );
+
+          container.read(sharedPreferencesProvider);
+          container.read(profileStoreProvider);
+          fa.flushMicrotasks();
+          container.read(activeProfileProvider);
+          fa.flushMicrotasks();
+          container.listen(connectionControllerProvider, (_, _) {});
+          final ctl = container.read(connectionControllerProvider.notifier);
+          fa.flushMicrotasks();
+
+          // 通过真实 startWithStopRetry 模拟：start() 返回 instance not stopped，
+          // stop() 推进 BoxStopped 后代理恢复失败，再触发自动回收也失败，脏标记必须保留。
+          box.startBehavior = (_) async {
+            final err = await startWithStopRetry(
+              start: () => 'instance not stopped',
+              stop: () {
+                box.status.add(const BoxStopped());
+                return 'sysproxy restore locked';
+              },
+            );
+            if (err.isNotEmpty) throw BoxServiceException('start', err);
+          };
+          box.stopBehavior = () async {
+            throw Exception('teardown retry locked');
+          };
+
+          late RequestOutcome connectOutcome;
+          ctl.connect().then((o) => connectOutcome = o);
+          fa.flushMicrotasks();
+          expect(connectOutcome, isA<RequestFailed>());
+          expect(box.stopCalls, 1);
+          expect(prefs.getBool(kSystemProxyDirtyKey), isTrue);
+
+          // 用户随后断开，即使已在 BoxStopped，仍须重调一次原生 stop() 成功后才清脏标记。
+          box.stopBehavior = () async {};
+          late RequestOutcome offOutcome;
+          ctl.disconnect().then((o) => offOutcome = o);
+          fa.flushMicrotasks();
+          expect(box.stopCalls, 2);
+          expect(offOutcome, const RequestSucceeded());
+          expect(prefs.getBool(kSystemProxyDirtyKey), isNull);
+
+          container.dispose();
+          unawaited(ePort.dispose());
+          unawaited(box.close());
+          fa.flushMicrotasks();
+        });
+      },
+    );
   });
 }
 
@@ -2856,6 +2965,7 @@ class _RetryStopBox extends FakeBoxService {
   final StreamController<BoxAlert> alerts = StreamController.broadcast();
   int stopCalls = 0;
   late Future<void> Function() stopBehavior;
+  Future<void> Function(String path)? startBehavior;
   Future<void> Function(String path)? restartBehavior;
 
   @override
@@ -2866,6 +2976,11 @@ class _RetryStopBox extends FakeBoxService {
   Future<void> changeConfigOptions(String jsonOptions) async {}
   @override
   Future<void> start(String configPath, {String name = ''}) async {
+    final handler = startBehavior;
+    if (handler != null) {
+      await handler(configPath);
+      return;
+    }
     status.add(const BoxStarting());
     status.add(const BoxStarted());
   }

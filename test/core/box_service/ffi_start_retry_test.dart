@@ -66,7 +66,7 @@ void main() {
       expect(err, 'instance not stopped #1');
     });
 
-    test('stop 本身失败：不盲目重试，返回原始启动错误', () async {
+    test('stop 本身失败：不盲目重试，同时保留原始启动错误与 restore sysproxy 清理信息', () async {
       var starts = 0;
       final err = await startWithStopRetry(
         start: () {
@@ -77,7 +77,9 @@ void main() {
         delay: (_) async {},
       );
       expect(starts, 1);
-      expect(err, 'instance not stopped');
+      expect(err, contains('instance not stopped'));
+      expect(err, contains('restore sysproxy'));
+      expect(err, contains('stop failed'));
     });
   });
 

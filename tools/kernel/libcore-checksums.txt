@@ -31,3 +31,9 @@ bdbea4bcf0aad34c0d6c1d3306419365c9bee237a0f386dc07655b9058eed6c3  libcore-v1.14.
 ace1a720d309307d84eebff3bfde90673c0afc5e691f8d2d32ab5fb37feaa03d  libcore-v1.14.8-r3/libcore.dll
 5ceb48b6ea71a7c6e86f6226d7da9ff4726ac19bd41953ca3a29cd9280b516f6  libcore-v1.14.8-r3/libcore.so
 51c12d1196f6c599ae9a952eb273d1004f1c772a97d17648748ba17052aa9132  libcore-v1.14.8-r3/SHA256SUMS
+078ae1d40b937c0e9f8a527549d9e7e9542128436b62338c3ec6f45edf5c54d5  libcore-v1.14.8-r4/libcore.aar
+791e8d01390172465d142c2f1532e790eb039d27d5c59d6737af6d82d0b0df1a  libcore-v1.14.8-r4/Libcore.xcframework.zip
+6ab533a0a2efaeb52683e4774c0bca62e01cc26f0ddc060583c59d24be1a1454  libcore-v1.14.8-r4/libcore.dylib
+a3dc0ffad7482fb2a91dc63781d72c2f0a824de8c40901e6f9a6be6e81906b0e  libcore-v1.14.8-r4/libcore.dll
+6b0450e5a7ee173af8082d6f6a02e2f2e98797fc35df0ccb9e70568303eaad5e  libcore-v1.14.8-r4/libcore.so
+b8e22826b4da46ee64ab9f3b5c7e2db00e41a0e0ca20bfb5ea2bef47660d03e0  libcore-v1.14.8-r4/SHA256SUMS

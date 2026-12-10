@@ -20,7 +20,7 @@
 set -euo pipefail
 
 # 五端内核统一从同一个 LIBCORE_TAG 拉取，禁止拆分平台 tag。
-TAG="${LIBCORE_TAG:-libcore-v1.14.8-r3}"
+TAG="${LIBCORE_TAG:-libcore-v1.14.8-r4}"
 LIBCORE_REPO="${LIBCORE_REPO:-luuuuke88/clashmiao}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"

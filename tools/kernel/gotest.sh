@@ -42,6 +42,20 @@ fi
 if [ "$arm64_gvisor_race_bug" = 0 ]; then
   # shellcheck disable=SC2086  # GOTEST_ARGS 有意按空白拆分（带空格的 -run 模式请用 GOTEST_RUN）
   go test -race -tags "$KERNEL_TAGS" -ldflags "$KERNEL_LDFLAGS_LINK" ${GOTEST_ARGS:-} ${run_args[@]+"${run_args[@]}"} "${pkgs[@]}"
+
+  # 第二遍（无 -race）：跑含 `//go:build !race` 的真实启动用例，避免遗漏真启动回归验证。
+  norace_pkgs=()
+  while read -r importpath dir; do
+    [ -n "$importpath" ] || continue
+    if grep -lqE '^//go:build .*!race' "$dir"/*_test.go 2>/dev/null; then
+      norace_pkgs+=("$importpath")
+    fi
+  done < <(go list -tags "$KERNEL_TAGS" -f '{{.ImportPath}} {{.Dir}}' "${pkgs[@]}")
+  if [ "${#norace_pkgs[@]}" -gt 0 ]; then
+    echo "== 第二遍（无 -race）：${norace_pkgs[*]}"
+    # shellcheck disable=SC2086
+    go test -tags "$KERNEL_TAGS" -ldflags "$KERNEL_LDFLAGS_LINK" ${GOTEST_ARGS:-} ${run_args[@]+"${run_args[@]}"} "${norace_pkgs[@]}"
+  fi
 else
   race_pkgs=()
   gvisor_pkgs=()

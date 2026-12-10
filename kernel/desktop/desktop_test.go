@@ -257,3 +257,106 @@ func TestDesktopRuntimeAnyTLSAndEndpointsOfflineCompile(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopRuntimeRestartFailNoDeadlockAndModeSwitchRestoresProxy(t *testing.T) {
+	dir := t.TempDir()
+	runner := &mockSysProxyRunner{
+		handler: func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n", nil
+			case "-getwebproxy":
+				return "Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n", nil
+			case "-getsecurewebproxy", "-getsocksfirewallproxy":
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			case "-getautoproxyurl":
+				return "URL: (null)\nEnabled: No\n", nil
+			}
+			return "", nil
+		},
+	}
+
+	r := newDesktopRuntime("darwin", runner, nil)
+	if err := r.Setup(filepath.Join(dir, "base"), filepath.Join(dir, "work"), filepath.Join(dir, "temp"), 0, false); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	rawSub := filepath.Join(dir, "sub.json")
+	profilePath := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(rawSub, []byte(`{"outbounds":[{"type":"shadowsocks","tag":"node-1","server":"127.0.0.1","server_port":8388,"method":"aes-128-gcm","password":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Parse(profilePath, rawSub, false); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	// 1) 从 set-system-proxy:true 热切到 false 时，必须立即归还原代理（7890）
+	if err := r.proxyGuard.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart: %v", err)
+	}
+	p1 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p1) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatalf("ChangeConfigOptions(1): %v", err)
+	}
+	if err := r.Start(profilePath, false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	p2 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p2) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatalf("ChangeConfigOptions(2): %v", err)
+	}
+	if err := r.Restart(profilePath, false); err != nil {
+		t.Fatalf("Restart(mode switch): %v", err)
+	}
+	runner.mu.Lock()
+	cmds := strings.Join(runner.calls, "\n")
+	runner.mu.Unlock()
+	if !strings.Contains(cmds, "networksetup -setwebproxy Wi-Fi 127.0.0.1 7890") {
+		t.Fatalf("expected Restart mode switch to restore 7890 immediately, got:\n%s", cmds)
+	}
+
+	// 2) 并发 StartCommandClient 与必然在 StartOrReloadService 失败的 Restart，不得死锁
+	busyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer busyLn.Close()
+	busyPort := busyLn.Addr().(*net.TCPAddr).Port
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(busyPort) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatalf("ChangeConfigOptions(busy): %v", err)
+	}
+
+	doneStop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-doneStop:
+				return
+			default:
+				_ = r.StartCommandClient(cmdStats, 201)
+			}
+		}
+	}()
+
+	restartDone := make(chan error, 1)
+	go func() {
+		restartDone <- r.Restart(profilePath, false)
+	}()
+	select {
+	case err := <-restartDone:
+		if err == nil {
+			close(doneStop)
+			wg.Wait()
+			t.Fatal("expected Restart on occupied mixed-port to fail")
+		}
+	case <-time.After(5 * time.Second):
+		close(doneStop)
+		wg.Wait()
+		t.Fatal("Restart deadlocked with concurrent StartCommandClient")
+	}
+	close(doneStop)
+	wg.Wait()
+	_ = r.Stop()
+}

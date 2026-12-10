@@ -12,13 +12,10 @@ git push origin v0.1.0
 ## 先排练一次（强烈建议首次发版前做）
 
 这条流水线的每一步都单独验证过，但**首次真实发版是它的第一次端到端运行**。
-Actions 页面手动触发 `Release`，填 tag、**保持 `draft` 勾选**：
+手动触发 `Release` 时请使用 `*-rehearsal*` 排练 tag（例如 `v0.3.0-rehearsal-1`，会强制生成 **draft** 且不触发官网同步）：
 
-- 产物照常构建、release 照常创建，但是 **draft 状态——只有协作者能看到**
-- 确认四个平台的包、`SHA256SUMS.txt`、release 正文都对了之后，在 Releases
-  页面点 Publish 转正式；不满意直接删掉，外界全程无感
-
-tag push 触发时不受这个开关影响，永远是正式发布。
+- 排练 tag 在未配 Apple 签名/公证凭据时允许跳过公证并给出 warning；
+- **正式版本号**（非 `*-rehearsal*`）即便在手动触发时勾选 `draft=true`，也会**强制执行 Apple 签名与公证**，避免发出可在 Releases 页面直接 Publish 的未公证正式安装包。
 
 ## 发布产物
 
@@ -167,7 +164,7 @@ bash bin/setup-android-signing.sh
 
 ## macOS 签名与公证
 
-现状：`release.yml` 里的签名/公证步骤要求 Apple 开发者账号（`MACOS_CERTIFICATE_*` 与 `MACOS_NOTARY_*`）才能生效。正式版本（非 draft / 非 `*-rehearsal*`）缺少签名或公证凭据时 `macos` job 直接报错失败，避免发出未公证正式 dmg；排练与草稿模式允许未配凭据时给出 warning 并跳过公证。系统最低版本要求为 **macOS 13.0+**，`release.yml` 与 `tools/kernel/build-desktop.sh` 会通过 `otool -l` 强校验主程序与 `libcore.dylib` 两个架构切片 `minos <= 13.0`。
+现状：`release.yml` 里的签名/公证步骤要求 Apple 开发者账号（`MACOS_CERTIFICATE_*` 与 `MACOS_NOTARY_*`）才能生效。**所有正式版本号（非 `*-rehearsal*`）即使在手动触发勾选 `draft` 时也会强制要求签名与公证**，防止未公证正式 dmg 通过 Releases 页面一键 Publish 公开；仅 `*-rehearsal*` 排练 tag 允许缺凭据时给出 warning 并跳过公证。系统最低版本要求为 **macOS 13.0+**，`release.yml` 与 `tools/kernel/build-desktop.sh` 会通过 `otool -l` 强校验主程序与 `libcore.dylib` 两个架构切片 `minos <= 13.0`。
 
 未签名 dmg 的用户体验：首次打开会被 Gatekeeper 拦住（提示"无法验证开发者"），
 需要**右键点击 App → 选择"打开" → 再次确认**。下载页务必写清这一步，否则

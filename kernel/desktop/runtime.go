@@ -20,7 +20,6 @@ import (
 	"github.com/sagernet/sing-box/daemon"
 	"github.com/sagernet/sing-box/experimental/locale"
 	"github.com/sagernet/sing-box/include"
-	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/service/filemanager"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -121,16 +120,6 @@ func baseServiceContext(workingDir, tempDir string) context.Context {
 		include.ServiceRegistry(),
 		include.CertificateProviderRegistry(),
 	)
-}
-
-func (r *desktopRuntime) boxLogPath() string {
-	r.mu.Lock()
-	dir := r.workingDir
-	r.mu.Unlock()
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "box.log")
 }
 
 func (r *desktopRuntime) pushStatus(status string) {
@@ -245,11 +234,13 @@ func (r *desktopRuntime) Start(configPath string, disableMemoryLimit bool) error
 		return err
 	}
 
+	hasSysProxy := sysproxy.HasSetSystemProxy(string(built))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = r.proxyGuard.BeforeStart(ctx, sysproxy.HasSetSystemProxy(string(built)))
+	err = r.proxyGuard.BeforeStart(ctx, hasSysProxy)
 	cancel()
 	if err != nil {
-		log.Warn("sysproxy capture before start: ", err)
+		r.pushStatus("Stopped")
+		return fmt.Errorf("capture sysproxy before start: %w", err)
 	}
 
 	svc := daemon.NewStartedService(daemon.ServiceOptions{
@@ -284,19 +275,17 @@ func (r *desktopRuntime) Stop() error {
 }
 
 func (r *desktopRuntime) stopLocked() error {
-	r.mu.Lock()
-	svc := r.svc
+	svc := r.detachServiceAndStopStreams()
 	if svc == nil {
-		r.mu.Unlock()
+		// 服务已停或未完整启动时，仍尝试幂等恢复可能残留的系统代理快照。
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		restoreErr := r.proxyGuard.RestoreOnStop(rctx)
+		rcancel()
 		r.pushStatus("Stopped")
-		return nil
+		return restoreErr
 	}
-	r.svc = nil
-	r.mu.Unlock()
 
 	r.pushStatus("Stopping")
-	r.stopAllStreams()
-
 	closeErr := svc.CloseService()
 	svc.Close()
 
@@ -328,25 +317,36 @@ func (r *desktopRuntime) Restart(configPath string, disableMemoryLimit bool) err
 		return err
 	}
 
-	// BeforeStart 在已有快照时会保持初始代理，不被中途运行态覆盖
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	_ = r.proxyGuard.BeforeStart(ctx, sysproxy.HasSetSystemProxy(string(built)))
-	cancel()
+	hasSysProxy := sysproxy.HasSetSystemProxy(string(built))
+	if hasSysProxy {
+		// BeforeStart 在已有快照时会保持初始代理，不被中途运行态覆盖
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = r.proxyGuard.BeforeStart(ctx, true)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("capture sysproxy before restart: %w", err)
+		}
+	}
 
 	r.pushStatus("Starting")
 	if err := svc.StartOrReloadService(localeCtx(), string(built), nil); err != nil {
-		// 重载失败则彻底停服并恢复系统代理，避免状态悬空
-		r.stopAllStreams()
-		r.mu.Lock()
-		r.svc = nil
-		r.mu.Unlock()
-		_ = svc.CloseService()
-		svc.Close()
+		// 先原子摘除 r.svc 与 streamWG，再取消并等待旧流退出，避免并发 StartCommandClient 死锁
+		detached := r.detachServiceAndStopStreams()
+		if detached != nil {
+			_ = detached.CloseService()
+			detached.Close()
+		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = r.proxyGuard.RestoreOnStop(rctx)
 		rcancel()
 		r.pushStatus("Stopped")
 		return err
+	}
+	if !hasSysProxy {
+		// 热切至「仅线路」时立即归还原系统代理，不延后到彻底断开
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = r.proxyGuard.RestoreOnStop(rctx)
+		rcancel()
 	}
 	r.pushStatus("Started")
 	return nil
@@ -415,9 +415,9 @@ func (r *desktopRuntime) StartCommandClient(command int32, port int64) error {
 	if command == cmdGroups {
 		r.groupsPort = port
 	}
-	r.mu.Unlock()
-
+	// 在持锁状态下计数，防止与 detachServiceAndStopStreams 中的 Wait 发生竞态死锁。
 	r.streamWG.Add(1)
+	r.mu.Unlock()
 	go func() {
 		defer r.streamWG.Done()
 		switch command {
@@ -465,8 +465,10 @@ func (r *desktopRuntime) StopCommandClient(command int32) {
 	}
 }
 
-func (r *desktopRuntime) stopAllStreams() {
+func (r *desktopRuntime) detachServiceAndStopStreams() *daemon.StartedService {
 	r.mu.Lock()
+	svc := r.svc
+	r.svc = nil
 	cancels := make([]context.CancelFunc, 0, len(r.streams))
 	for cmd, cancel := range r.streams {
 		cancels = append(cancels, cancel)
@@ -480,6 +482,7 @@ func (r *desktopRuntime) stopAllStreams() {
 		}
 	}
 	r.streamWG.Wait()
+	return svc
 }
 
 func (r *desktopRuntime) CleanupOnExit() {

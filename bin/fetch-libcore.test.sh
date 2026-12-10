@@ -196,6 +196,15 @@ sed -i.bak "s/$MAIN_TAG/libcore-v7.7.7-y/" "$T/.github/workflows/release.yml"; r
 check "6 workflow 用了没登记的 tag：失败" test "$RC" -ne 0
 
 new_tree
+sed -i.bak "s/$MAIN_TAG/libcore-v7.7.7-y/" "$T/.github/workflows/release.yml"
+H=$(printf '%064d' 1)
+for a in libcore.aar Libcore.xcframework.zip libcore.dylib libcore.dll libcore.so; do
+  echo "$H  libcore-v7.7.7-y/$a"
+done >>"$T/tools/kernel/libcore-checksums.txt"
+run_checker
+check "6 ci.yml 与 release.yml 使用不同 tag：失败" test "$RC" -ne 0
+
+new_tree
 grep -v "libcore.so" "$T/tools/kernel/libcore-checksums.txt" >"$T/x" && mv "$T/x" "$T/tools/kernel/libcore-checksums.txt"; run_checker
 check "6 缺资产（libcore.so）：失败" test "$RC" -ne 0
 

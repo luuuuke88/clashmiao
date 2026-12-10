@@ -57,6 +57,9 @@ for t in $all_tags; do
 done
 
 [ -n "$main_tags" ] || fail "没有找到 LIBCORE_TAG（ci.yml / release.yml / fetch-libcore.sh）"
+if [ "$(printf '%s\n' "$main_tags" | grep -c .)" -ne 1 ]; then
+  fail "ci.yml / release.yml / fetch-libcore.sh 的 LIBCORE_TAG 不一致：$(echo "$main_tags" | tr '\n' ' ')"
+fi
 
 need() { # <tag> <asset>
   if ! awk -v k="$1/$2" '$1 !~ /^#/ && $2 == k { f = 1 } END { exit f ? 0 : 1 }' "$SUMS"; then

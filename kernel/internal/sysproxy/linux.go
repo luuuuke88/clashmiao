@@ -17,6 +17,8 @@ type linuxGnomeState struct {
 	HTTPSPort    string
 	SOCKSHost    string
 	SOCKSPort    string
+	FTPHost      string
+	FTPPort      string
 }
 
 type linuxKDEState struct {
@@ -26,6 +28,7 @@ type linuxKDEState struct {
 	HTTPProxy  string
 	HTTPSProxy string
 	SOCKSProxy string
+	FTPProxy   string
 	ConfigPAC  string
 	Authmode   string
 }
@@ -53,6 +56,8 @@ func (d linuxDriver) Capture(ctx context.Context) (*Snapshot, error) {
 		snap.Gnome.HTTPSPort, _ = d.gsettingsGet(ctx, "org.gnome.system.proxy.https", "port")
 		snap.Gnome.SOCKSHost, _ = d.gsettingsGet(ctx, "org.gnome.system.proxy.socks", "host")
 		snap.Gnome.SOCKSPort, _ = d.gsettingsGet(ctx, "org.gnome.system.proxy.socks", "port")
+		snap.Gnome.FTPHost, _ = d.gsettingsGet(ctx, "org.gnome.system.proxy.ftp", "host")
+		snap.Gnome.FTPPort, _ = d.gsettingsGet(ctx, "org.gnome.system.proxy.ftp", "port")
 	}
 
 	for _, pair := range [][2]string{
@@ -70,6 +75,7 @@ func (d linuxDriver) Capture(ctx context.Context) (*Snapshot, error) {
 		snap.KDE.HTTPProxy, _ = d.kdeGet(ctx, readCmd, "httpProxy")
 		snap.KDE.HTTPSProxy, _ = d.kdeGet(ctx, readCmd, "httpsProxy")
 		snap.KDE.SOCKSProxy, _ = d.kdeGet(ctx, readCmd, "socksProxy")
+		snap.KDE.FTPProxy, _ = d.kdeGet(ctx, readCmd, "ftpProxy")
 		snap.KDE.ConfigPAC, _ = d.kdeGet(ctx, readCmd, "Proxy Config Script")
 		snap.KDE.Authmode, _ = d.kdeGet(ctx, readCmd, "Authmode")
 		break
@@ -115,6 +121,12 @@ func (d linuxDriver) Restore(ctx context.Context, s *Snapshot) error {
 			if g.SOCKSPort != "" {
 				errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy.socks", "port", g.SOCKSPort))
 			}
+			if g.FTPHost != "" {
+				errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy.ftp", "host", g.FTPHost))
+			}
+			if g.FTPPort != "" {
+				errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy.ftp", "port", g.FTPPort))
+			}
 			if g.Autoconfig != "" {
 				errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy", "autoconfig-url", g.Autoconfig))
 			}
@@ -131,17 +143,17 @@ func (d linuxDriver) Restore(ctx context.Context, s *Snapshot) error {
 		if pt == "" || pt == "0" {
 			errs = append(errs, d.kdeSet(ctx, k.WriteCmd, "ProxyType", "0"))
 		} else {
+			// 原为空的键也要显式写空覆盖，清除 sing-box 运行期间补写的 HTTPS/SOCKS/FTP 本地端口。
 			for _, kv := range [][2]string{
 				{"httpProxy", k.HTTPProxy},
 				{"httpsProxy", k.HTTPSProxy},
 				{"socksProxy", k.SOCKSProxy},
+				{"ftpProxy", k.FTPProxy},
 				{"Proxy Config Script", k.ConfigPAC},
 				{"Authmode", k.Authmode},
 				{"ProxyType", pt},
 			} {
-				if kv[1] != "" {
-					errs = append(errs, d.kdeSet(ctx, k.WriteCmd, kv[0], kv[1]))
-				}
+				errs = append(errs, d.kdeSet(ctx, k.WriteCmd, kv[0], kv[1]))
 			}
 		}
 		if _, err := d.r.Run(ctx, "dbus-send", "--type=signal", "/KIO/Scheduler", "org.kde.KIO.Scheduler.reparseSlaveConfiguration", "string:''"); err != nil {

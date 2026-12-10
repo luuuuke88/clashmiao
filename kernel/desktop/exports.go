@@ -34,10 +34,10 @@ func installSignalCleanup() {
 		go func() {
 			sig := <-sigCh
 			rt.CleanupOnExit()
-			// 恢复默认信号处理器并再次触发自身信号，保证父进程获得真实终止状态
+			// 恢复默认信号处理器并再次触发自身信号，保证父进程获得真实终止状态；Windows 下 Process.Signal 不可用则直接退出
 			signal.Reset(sig)
-			if p, err := os.FindProcess(os.Getpid()); err == nil {
-				_ = p.Signal(sig)
+			if p, err := os.FindProcess(os.Getpid()); err != nil || p.Signal(sig) != nil {
+				os.Exit(130)
 			}
 		}()
 	})

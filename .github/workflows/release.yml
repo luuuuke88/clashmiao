@@ -62,6 +62,14 @@ jobs:
             *-rehearsal*) IS_REHEARSAL="true" ;;
             *)            IS_REHEARSAL="false" ;;
           esac
+          # 若远端已存在同名 tag，必须指向本次构建的 GITHUB_SHA，防止提交 B 的包挂到提交 A 的 tag 下。
+          TAG_PEEL="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | awk '{print $1}' | head -n 1)"
+          TAG_OBJ="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" | awk '{print $1}' | head -n 1)"
+          TAG_SHA="${TAG_PEEL:-$TAG_OBJ}"
+          if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::tag ${RELEASE_TAG} 已指向 ${TAG_SHA}，与当前构建提交 ${GITHUB_SHA} 不一致"
+            exit 1
+          fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "is_rehearsal=$IS_REHEARSAL" >> "$GITHUB_OUTPUT"
           echo "推导版本: $NAME (build ${{ github.run_number }}, rehearsal=$IS_REHEARSAL)"
@@ -261,7 +269,7 @@ jobs:
             echo "$BIN -> $ARCHS"
             case "$ARCHS" in
               *x86_64*arm64*|*arm64*x86_64*) ;;
-              *) echo "::error::$BIN 不是 universal（实际: $ARCHS）"; exit 1 ;;
+              *) echo "::error::${BIN} 不是 universal（实际: ${ARCHS}）"; exit 1 ;;
             esac
             for ARCH in arm64 x86_64; do
               THIN="$TMPD/$(basename "$BIN").${ARCH}"
@@ -288,14 +296,13 @@ jobs:
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
-          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          if [ -z "$MACOS_CERTIFICATE_P12_BASE64" ]; then
-            if [ "$IS_REHEARSAL" != "true" ] && [ "$INPUT_DRAFT" != "true" ]; then
-              echo "::error::正式版发布要求配置 MACOS_CERTIFICATE_P12_BASE64 签名证书。"
+          if [ -z "$MACOS_CERTIFICATE_P12_BASE64" ] || [ -z "$MACOS_SIGNING_IDENTITY" ]; then
+            if [ "$IS_REHEARSAL" != "true" ]; then
+              echo "::error::正式版本号发布要求配置 MACOS_CERTIFICATE_P12_BASE64 与 MACOS_SIGNING_IDENTITY（未配凭据的排练请使用 *-rehearsal* 标签）。"
               exit 1
             fi
-            echo "::warning::未配置 macOS 签名证书，产出的 dmg 未签名/未公证；用户首次打开会被 Gatekeeper 拦截，需右键→打开。"
+            echo "::warning::排练模式下未配置 macOS 签名证书，产出的 dmg 未签名/未公证。"
             exit 0
           fi
           KEYCHAIN=build.keychain
@@ -324,6 +331,10 @@ jobs:
           mkdir -p build/release
           DMG="build/release/ClashMiao-macOS-universal-$VERSION.dmg"
           ZIP="build/release/ClashMiao-macOS-universal-$VERSION.zip"
+          DMG_SRC="$(mktemp -d "${RUNNER_TEMP:-/tmp}/dmg-src.XXXXXX")"
+          MNT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/dmg-mnt.XXXXXX")"
+          trap 'hdiutil detach "$MNT" 2>/dev/null || true; rm -rf "$DMG_SRC" "$MNT"' EXIT
+          cp -R "build/macos/Build/Products/Release/ClashMiao.app" "$DMG_SRC/"
           rm -f "$DMG" "$ZIP"
           create-dmg \
             --volname "ClashMiao" \
@@ -331,7 +342,11 @@ jobs:
             --icon-size 100 \
             --app-drop-link 400 200 \
             "$DMG" \
-            "build/macos/Build/Products/Release/ClashMiao.app"
+            "$DMG_SRC"
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
+          test -d "$MNT/ClashMiao.app" || { echo "::error::DMG 顶层缺少 ClashMiao.app"; exit 1; }
+          test -x "$MNT/ClashMiao.app/Contents/MacOS/ClashMiao" || { echo "::error::DMG 中 ClashMiao 可执行文件缺失"; exit 1; }
+          hdiutil detach "$MNT"
           ditto -c -k --keepParent \
             "build/macos/Build/Products/Release/ClashMiao.app" "$ZIP"
           test -s "$DMG"
@@ -344,14 +359,13 @@ jobs:
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
           VERSION: ${{ needs.quality.outputs.version_name }}
           IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
-          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
           if [ -z "$MACOS_NOTARY_APPLE_ID" ] || [ -z "$MACOS_NOTARY_PASSWORD" ] || [ -z "$MACOS_NOTARY_TEAM_ID" ]; then
-            if [ "$IS_REHEARSAL" != "true" ] && [ "$INPUT_DRAFT" != "true" ]; then
-              echo "::error::正式版发布要求 macOS 公证成功，缺少 MACOS_NOTARY_* 凭据。"
+            if [ "$IS_REHEARSAL" != "true" ]; then
+              echo "::error::正式版本号发布要求 macOS 公证成功，缺少 MACOS_NOTARY_* 凭据（未配凭据的排练请使用 *-rehearsal* 标签）。"
               exit 1
             fi
-            echo "::warning::未配置公证凭据，dmg 未公证。"
+            echo "::warning::排练模式下未配置公证凭据，dmg 未公证。"
             echo "notarized=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -635,13 +649,19 @@ jobs:
           [ ${#ASSET_FILES[@]} -gt 0 ] || { echo "::error::暂存目录里没有文件"; exit 1; }
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            EXISTING_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft)"
-            if [ "$EXISTING_DRAFT" != "true" ]; then
-              echo "::error::正式 Release ${RELEASE_TAG} 已公开存在，禁止使用 --clobber 覆盖。"
+            if [ "$IS_REHEARSAL" != "true" ]; then
+              echo "::error::正式 Release ${RELEASE_TAG} 已存在，禁止原地覆盖或更新草稿；请核验后删除旧草稿或发布新版本号。"
               exit 1
             fi
-            if [ "$WANT_DRAFT" != "true" ]; then
-              echo "::error::${RELEASE_TAG} 已存在 draft Release，正式发布请先核验并删除或发布新版本号。"
+            EXISTING_STATE="$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish -q '"\(.isDraft)|\(.targetCommitish)"')"
+            EXISTING_DRAFT="${EXISTING_STATE%%|*}"
+            EXISTING_SHA="${EXISTING_STATE#*|}"
+            if [ "$EXISTING_DRAFT" != "true" ]; then
+              echo "::error::排练 Release ${RELEASE_TAG} 已被公开，禁止覆盖。"
+              exit 1
+            fi
+            if [ "$EXISTING_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::排练草稿 ${RELEASE_TAG} 绑定在 ${EXISTING_SHA}，与当前构建 ${GITHUB_SHA} 不一致，禁止用其它提交产物覆盖。"
               exit 1
             fi
             gh release edit "$RELEASE_TAG" --notes-file notes.md
@@ -655,8 +675,14 @@ jobs:
               "${ASSET_FILES[@]}"
           fi
           echo "已发布：$(gh release view "$RELEASE_TAG" --json url --jq .url)"
+
+  notify-website:
+    needs: [quality, publish]
+    if: ${{ needs.quality.result == 'success' && needs.publish.result == 'success' && needs.quality.outputs.is_rehearsal != 'true' && (github.event_name == 'push' || inputs.draft == false) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
       - name: Notify website
-        if: ${{ success() && needs.quality.outputs.is_rehearsal != 'true' && (github.event_name == 'push' || inputs.draft == false) }}
         env:
           GH_TOKEN: ${{ github.token }}
           WEB_DISPATCH_TOKEN: ${{ secrets.WEB_DISPATCH_TOKEN }}

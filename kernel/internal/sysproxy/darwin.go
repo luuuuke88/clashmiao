@@ -39,12 +39,25 @@ func (d darwinDriver) Capture(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sysproxy darwin list services: %w", err)
 	}
-	var services []darwinServiceState
+	var enabledServices []string
+	enabledSet := make(map[string]bool)
 	for _, line := range cleanLines(raw) {
 		// networksetup 首行说明带星号，以及以 "*" 开头的已禁用服务一律跳过
 		if strings.HasPrefix(line, "An asterisk (") || strings.HasPrefix(line, "*") {
 			continue
 		}
+		enabledServices = append(enabledServices, line)
+		enabledSet[line] = true
+	}
+
+	// 仅捕获默认路由绑定的网络服务（与 sing-box 实际改写范围一致），解析不到时回退全量服务
+	targetServices := enabledServices
+	if defSvc := d.defaultRouteService(ctx); defSvc != "" && enabledSet[defSvc] {
+		targetServices = []string{defSvc}
+	}
+
+	var services []darwinServiceState
+	for _, line := range targetServices {
 		webRaw, err := d.r.Run(ctx, "networksetup", "-getwebproxy", line)
 		if err != nil {
 			continue
@@ -68,6 +81,47 @@ func (d darwinDriver) Capture(ctx context.Context) (*Snapshot, error) {
 		})
 	}
 	return &Snapshot{GOOS: "darwin", Darwin: &darwinSnapshot{Services: services}}, nil
+}
+
+func (d darwinDriver) defaultRouteService(ctx context.Context) string {
+	routeOut, err := d.r.Run(ctx, "route", "-n", "get", "default")
+	if err != nil {
+		return ""
+	}
+	var iface string
+	for _, line := range cleanLines(routeOut) {
+		k, v, ok := strings.Cut(line, ":")
+		if ok && strings.TrimSpace(k) == "interface" {
+			iface = strings.TrimSpace(v)
+			break
+		}
+	}
+	if iface == "" {
+		return ""
+	}
+	portsOut, err := d.r.Run(ctx, "networksetup", "-listallhardwareports")
+	if err != nil {
+		return ""
+	}
+	var curPort string
+	for _, line := range cleanLines(portsOut) {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		switch key {
+		case "Hardware Port":
+			curPort = val
+		case "Device":
+			if val == iface && curPort != "" {
+				return curPort
+			}
+			curPort = ""
+		}
+	}
+	return ""
 }
 
 func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {

@@ -209,13 +209,18 @@ jobs:
         run: |
           brew install create-dmg
           rm -f build/ClashMiao-macOS-arm64.dmg
+          DMG_SRC="build/dmg-src"
+          rm -rf "$DMG_SRC"
+          mkdir -p "$DMG_SRC"
+          cp -R "build/macos/Build/Products/Release/ClashMiao.app" "$DMG_SRC/"
           create-dmg \
             --volname "ClashMiao" \
             --window-size 600 400 \
             --icon-size 100 \
             --app-drop-link 400 200 \
             "build/ClashMiao-macOS-arm64.dmg" \
-            "build/macos/Build/Products/Release/ClashMiao.app"
+            "$DMG_SRC"
+          rm -rf "$DMG_SRC"
       - uses: actions/upload-artifact@v7
         with:
           name: clashmiao-macos-arm64-dmg

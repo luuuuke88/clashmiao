@@ -2,6 +2,7 @@ package sysproxy
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -195,22 +196,63 @@ func TestLinuxPreExistingGnomeProxyRestored(t *testing.T) {
 	}
 }
 
-func TestWindowsPreExistingAndDirectRestore(t *testing.T) {
-	// 场景 1：已有代理 + Override + PAC
+func TestDarwinRouteDefaultOnlyTouchesDefaultService(t *testing.T) {
 	r := &fakeRunner{
 		handler: func(name string, args []string) (string, error) {
-			if name == "reg" && args[0] == "query" {
-				return `
-HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
-    ProxyEnable    REG_DWORD    0x1
-    ProxyServer    REG_SZ    127.0.0.1:7890
-    ProxyOverride    REG_SZ    localhost;127.*;<local>
-`, nil
+			if name == "route" {
+				return "   route to: default\n  interface: en0\n", nil
+			}
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet\n", nil
+			case "-listallhardwareports":
+				return "Hardware Port: Ethernet\nDevice: en1\n\nHardware Port: Wi-Fi\nDevice: en0\n", nil
+			case "-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy":
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			case "-getautoproxyurl":
+				return "URL: (null)\nEnabled: No\n", nil
 			}
 			return "", nil
 		},
 	}
-	g := NewGuard("windows", r)
+
+	g := NewGuard("darwin", r)
+	if err := g.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart: %v", err)
+	}
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("RestoreOnStop: %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if !strings.Contains(joined, "Wi-Fi") {
+		t.Errorf("expected Wi-Fi restore, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "networksetup -setwebproxystate Ethernet") {
+		t.Errorf("must not touch non-default Ethernet service:\n%s", joined)
+	}
+}
+
+func TestLinuxKDEPartialProxyClearsOtherFieldsAndGnomeFTP(t *testing.T) {
+	kde := map[string]string{
+		"ProxyType": "1",
+		"httpProxy": "http://127.0.0.1:7890",
+		// 原来未配置 https/socks/ftp，期望恢复时显式清空而非留下 sing-box 的端口
+		"httpsProxy": "",
+		"socksProxy": "",
+		"ftpProxy":   "",
+	}
+	r := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "gsettings" {
+				return "", errors.New("no gnome")
+			}
+			if name == "kreadconfig6" && args[len(args)-2] == "--key" {
+				return kde[args[len(args)-1]], nil
+			}
+			return "", nil
+		},
+	}
+	g := NewGuard("linux", r)
 	if err := g.BeforeStart(context.Background(), true); err != nil {
 		t.Fatalf("BeforeStart: %v", err)
 	}
@@ -219,34 +261,79 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
 	}
 	joined := strings.Join(r.calls, "\n")
 	for _, want := range []string{
-		`reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings /v ProxyEnable /t REG_DWORD /d 1 /f`,
-		`reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings /v ProxyServer /t REG_SZ /d 127.0.0.1:7890 /f`,
-		`reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings /v ProxyOverride /t REG_SZ /d localhost;127.*;<local> /f`,
-		`reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings /v AutoConfigURL /f`,
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key httpProxy http://127.0.0.1:7890",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key httpsProxy ",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key socksProxy ",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key ftpProxy ",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key ProxyType 1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing command %q in:\n%s", want, joined)
 		}
 	}
+}
 
-	// 场景 2：启动前直连 -> ProxyEnable=0，原本没有 ProxyServer 恢复时应尝试清理
-	r2 := &fakeRunner{
-		handler: func(name string, args []string) (string, error) {
-			if name == "reg" && args[0] == "query" {
-				return "    ProxyEnable    REG_DWORD    0x0\n", nil
-			}
-			return "", nil
+type fakeWininet struct {
+	state   wininetState
+	applied []wininetState
+	fail    bool
+}
+
+func (f *fakeWininet) Query() (wininetState, error) { return f.state, nil }
+func (f *fakeWininet) Apply(st wininetState) error {
+	if f.fail {
+		return errors.New("wininet busy")
+	}
+	f.applied = append(f.applied, st)
+	return nil
+}
+
+func TestWindowsWinINetCasesAndRetryOnFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		init wininetState
+	}{
+		{
+			name: "直连且关闭自动检测",
+			init: wininetState{Flags: 1},
+		},
+		{
+			name: "仅 PAC",
+			init: wininetState{Flags: 1 | 4, AutoConfigURL: "http://127.0.0.1:9090/pac.js"},
+		},
+		{
+			name: "手动代理与 bypass",
+			init: wininetState{Flags: 1 | 2, ProxyServer: "http://127.0.0.1:7890", ProxyBypass: "localhost;127.*"},
 		},
 	}
-	g2 := NewGuard("windows", r2)
-	if err := g2.BeforeStart(context.Background(), true); err != nil {
-		t.Fatalf("BeforeStart direct: %v", err)
-	}
-	if err := g2.RestoreOnStop(context.Background()); err != nil {
-		t.Fatalf("RestoreOnStop direct: %v", err)
-	}
-	joined2 := strings.Join(r2.calls, "\n")
-	if !strings.Contains(joined2, `/v ProxyEnable /t REG_DWORD /d 0 /f`) {
-		t.Errorf("expected ProxyEnable=0 restore, got:\n%s", joined2)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeWininet{state: tc.init}
+			g := NewGuard("windows", nil)
+			g.wininet = store
+			if err := g.BeforeStart(context.Background(), true); err != nil {
+				t.Fatalf("BeforeStart: %v", err)
+			}
+			// 首次恢复失败：必须保留快照，允许第二次 RestoreOnStop 重试成功
+			store.fail = true
+			if err := g.RestoreOnStop(context.Background()); err == nil {
+				t.Fatal("expected RestoreOnStop error when wininet Apply fails")
+			}
+			store.fail = false
+			if err := g.RestoreOnStop(context.Background()); err != nil {
+				t.Fatalf("retry RestoreOnStop: %v", err)
+			}
+			if len(store.applied) != 1 || store.applied[0] != tc.init {
+				t.Fatalf("applied=%+v, want %+v", store.applied, tc.init)
+			}
+			// 再次调用应为幂等 no-op
+			if err := g.RestoreOnStop(context.Background()); err != nil {
+				t.Fatalf("idempotent RestoreOnStop: %v", err)
+			}
+			if len(store.applied) != 1 {
+				t.Fatalf("expected no duplicate Apply, got %d", len(store.applied))
+			}
+		})
 	}
 }

@@ -38,8 +38,22 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   HANDLE single_instance_mutex =
       ::CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-    // 优先通过 app_links 转发当前命令行深链并激活已有窗口；失败时回退窗口激活。
-    if (!SendAppLinkToInstance()) {
+    // 优先通过 app_links 转发命令行链接；若主实例尚在建窗中或来自不同安装路径，短暂等待后按窗口标题兜底转发。
+    bool delivered = false;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+      if (SendAppLinkToInstance()) {
+        delivered = true;
+        break;
+      }
+      HWND existing = ::FindWindowW(nullptr, L"ClashMiao");
+      if (existing != nullptr && SendAppLink(existing)) {
+        ActivateExistingInstance();
+        delivered = true;
+        break;
+      }
+      ::Sleep(100);
+    }
+    if (!delivered) {
       ActivateExistingInstance();
     }
     if (single_instance_mutex != nullptr) {

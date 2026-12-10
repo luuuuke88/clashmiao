@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 )
@@ -31,7 +30,7 @@ type Snapshot struct {
 	GOOS    string
 	Darwin  *darwinSnapshot
 	Linux   *linuxSnapshot
-	Windows *windowsSnapshot
+	Windows *wininetState
 }
 
 type driver interface {
@@ -41,24 +40,20 @@ type driver interface {
 
 // Guard 持有当前活跃会话的系统代理初始快照并保证并发安全与幂等恢复。
 type Guard struct {
-	goos   string
-	runner Runner
+	goos    string
+	runner  Runner
+	wininet wininetStore
 
 	mu       sync.Mutex
 	snapshot *Snapshot
 }
 
-// NewDefaultGuard 按当前运行平台构造默认 Guard。
-func NewDefaultGuard() *Guard {
-	return NewGuard(runtime.GOOS, osRunner{})
-}
-
-// NewGuard 使用指定平台名与命令执行器构造 Guard（主要供单元测试使用）。
+// NewGuard 使用指定平台名与命令执行器构造 Guard。
 func NewGuard(goos string, runner Runner) *Guard {
 	if runner == nil {
 		runner = osRunner{}
 	}
-	return &Guard{goos: goos, runner: runner}
+	return &Guard{goos: goos, runner: runner, wininet: osWininetStore{}}
 }
 
 // HasSetSystemProxy 检查运行配置 JSON 是否在任一 inbound 上开启了 set_system_proxy。
@@ -86,7 +81,7 @@ func (g *Guard) platformDriver() driver {
 	case "linux":
 		return linuxDriver{r: g.runner}
 	case "windows":
-		return windowsDriver{r: g.runner}
+		return windowsDriver{store: g.wininet}
 	default:
 		return nil
 	}
@@ -122,11 +117,10 @@ func (g *Guard) BeforeStart(ctx context.Context, setSystemProxy bool) error {
 	return nil
 }
 
-// RestoreOnStop 在服务停止或异常退出清理时恢复启动前系统代理状态（幂等）。
+// RestoreOnStop 在服务停止或异常退出清理时恢复启动前系统代理状态（成功恢复后才清空快照，便于失败重试）。
 func (g *Guard) RestoreOnStop(ctx context.Context) error {
 	g.mu.Lock()
 	snap := g.snapshot
-	g.snapshot = nil
 	g.mu.Unlock()
 
 	if snap == nil {
@@ -134,16 +128,22 @@ func (g *Guard) RestoreOnStop(ctx context.Context) error {
 	}
 	drv := g.platformDriver()
 	if drv == nil {
+		g.mu.Lock()
+		if g.snapshot == snap {
+			g.snapshot = nil
+		}
+		g.mu.Unlock()
 		return nil
 	}
-	return drv.Restore(ctx, snap)
-}
-
-// DiscardSnapshot 放弃未使用的快照（例如 Start 尚未设置系统代理便已失败）。
-func (g *Guard) DiscardSnapshot() {
-	g.mu.Lock()
-	g.snapshot = nil
-	g.mu.Unlock()
+	err := drv.Restore(ctx, snap)
+	if err == nil {
+		g.mu.Lock()
+		if g.snapshot == snap {
+			g.snapshot = nil
+		}
+		g.mu.Unlock()
+	}
+	return err
 }
 
 func joinErrors(errs []error) error {

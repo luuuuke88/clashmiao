@@ -179,7 +179,20 @@ func (r *desktopRuntime) logFilePath(workingDir string) string {
 	if workingDir == "" {
 		return ""
 	}
-	return filepath.Join(workingDir, "box.log")
+	// 只写入 ClashMiao 专属日志子目录，绝不触碰用户 Documents 根目录下的同名文件。
+	return filepath.Join(workingDir, "clashmiao-logs", "box.log")
+}
+
+func (r *desktopRuntime) prepareLogPath(workingDir string, truncate bool) string {
+	logPath := r.logFilePath(workingDir)
+	if logPath == "" {
+		return ""
+	}
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
+	if truncate {
+		truncateOversizedLog(logPath)
+	}
+	return logPath
 }
 
 func truncateOversizedLog(logPath string) {
@@ -204,7 +217,7 @@ func (r *desktopRuntime) buildRuntimeConfig(profilePath string) ([]byte, error) 
 	dir := r.workingDir
 	r.mu.Unlock()
 
-	logPath := r.logFilePath(dir)
+	logPath := r.prepareLogPath(dir, false)
 	out, _, err := build.BuildJSON(raw, o, build.DesktopEnv(r.goos, logPath))
 	if err != nil {
 		return nil, err
@@ -255,7 +268,7 @@ func (r *desktopRuntime) Start(configPath string, disableMemoryLimit bool) error
 		return fmt.Errorf("capture sysproxy before start: %w", err)
 	}
 
-	truncateOversizedLog(r.logFilePath(workingDir))
+	_ = r.prepareLogPath(workingDir, true)
 
 	svc := daemon.NewStartedService(daemon.ServiceOptions{
 		Context:           baseServiceContext(workingDir, tempDir),

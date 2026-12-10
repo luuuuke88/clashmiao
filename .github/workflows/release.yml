@@ -684,14 +684,14 @@ jobs:
               --title "ClashMiao ${RELEASE_TAG#v}" \
               --notes-file notes.md \
               "${ASSET_FILES[@]}"
-          elif [ "$IS_DRAFT" = "true" ]; then
+          elif [ "$IS_REHEARSAL" = "true" ]; then
             gh release create "$RELEASE_TAG" "${RELEASE_FLAGS[@]}" \
               --target "$GITHUB_SHA" \
               --title "ClashMiao ${RELEASE_TAG#v}" \
               --notes-file notes.md \
               "${ASSET_FILES[@]}"
           else
-            # 正式或公开 prerelease 手动发布且远端尚未建 tag：先将 tag 锁定推送到 GITHUB_SHA，再用 --verify-tag 发布。
+            # 正式版本（含手动 formal draft）与公开 prerelease：远端尚未建 tag 时必须先将 tag 锁定推送到 GITHUB_SHA，再用 --verify-tag 发布。
             git tag "$RELEASE_TAG" "$GITHUB_SHA"
             git push origin "refs/tags/${RELEASE_TAG}"
             gh release create "$RELEASE_TAG" "${RELEASE_FLAGS[@]}" \

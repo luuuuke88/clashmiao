@@ -80,6 +80,7 @@ class EmulatedKernelPort implements KernelPort {
   bool _driving = false;
   bool _needsTeardown = false;
   bool _stopStuck = false;
+  bool _proxyRestorePending = false;
   bool _disposed = false;
   _StartExec? _startExec;
   _StopExec? _stopExec;
@@ -203,6 +204,10 @@ class EmulatedKernelPort implements KernelPort {
     if (_stopStuck) {
       // 上次停止卡住（kernelUnresponsive）：任何新请求都重新尝试回收。
       _stopStuck = false;
+      _needsTeardown = true;
+    }
+    if (_proxyRestorePending && request.desired == Desired.off) {
+      // 上次内核虽已停但系统代理恢复失败：再次断开需重新调原生 stop() 补还代理。
       _needsTeardown = true;
     }
     _commit();
@@ -374,6 +379,7 @@ class EmulatedKernelPort implements KernelPort {
     _startingPath = null;
 
     if (!exec.failed) {
+      _proxyRestorePending = false;
       _status = KernelStatus.started;
       _activeRev = spec.configRevision;
       _runningPath = spec.runtimeConfigPath;
@@ -458,10 +464,12 @@ class EmulatedKernelPort implements KernelPort {
     final exec = _StopExec(seq: seq);
     _stopExec = exec;
     if (_native is BoxStopped) {
-      // 平台已经停了：没有调用要发，也没有状态要等。
+      // 平台已经停了：通常无需再调 stop()；若上次代理恢复失败，必须放行调一次原生 stop() 重试。
       exec.stoppedSeen = true;
-      exec.callReturned = true;
-      exec.check();
+      if (!_proxyRestorePending) {
+        exec.callReturned = true;
+        exec.check();
+      }
     }
     // 截止时间从停止执行开始计，同时覆盖「stop() 调用返回」与「平台推送
     // Stopped」：二者都达成才取消。到点后发布 kernelUnresponsive，但执行通道
@@ -497,19 +505,23 @@ class EmulatedKernelPort implements KernelPort {
     _stopExec = null;
 
     if (error == null && !exec.timedOut) {
+      _proxyRestorePending = false;
       _markStopped();
       return;
     }
     // 超时或停止调用失败；此时没有任何在途的平台调用。
     if (_native is BoxStopped) {
-      // 迟到的成功，或内核已停但清理/代理恢复报错：保留 failure 后进入 stopped。
-      if (error != null && _appliedSeq == seq) {
-        _failure = KernelFailure(
-          code: error.code,
-          message: error.message,
-          attempt: _attempt,
-          seq: seq,
-        );
+      // 迟到的成功，或内核已停但清理/代理恢复报错：保留 failure 与待恢复标记后进入 stopped。
+      if (error != null) {
+        _proxyRestorePending = true;
+        if (_appliedSeq == seq) {
+          _failure = KernelFailure(
+            code: error.code,
+            message: error.message,
+            attempt: _attempt,
+            seq: seq,
+          );
+        }
       }
       _markStopped();
       return;

@@ -319,7 +319,7 @@ native 层依赖 `android/app/libs/libcore.aar`（由仓库内的 Go 模块 `ker
 
 ### 桌面侧（FFI）
 
-`FFIBoxService` 直接 `DynamicLibrary.open` `libcore.dylib`（macOS 13.0+）/ `libcore.so`（Linux）/ `libcore.dll`（Windows），用 `lookupFunction` 绑定 14 个 Go 导出符号：`setupOnce` / `setup` / `start` / `stop` / `restart` / `parse` / `generateConfig` / `generateWarpConfig` / `selectOutbound` / `urlTest` / `startCommandClient` / `stopCommandClient` / `changeConfigOptions` / `freeString`（所有返回 C 字符串由 Dart 侧释放，耗时调用通过 `Isolate.run` 异步执行不阻塞 UI）。状态与分组通过 `ReceivePort` 由 Go 侧推回，日志落地在工作目录 `box.log`；同时 `sysproxy` 模块会在启动前快照系统代理设置并在停止或 `SIGINT`/`SIGTERM` 时幂等还原（直连或已有代理初态均可恢复）。
+`FFIBoxService` 直接 `DynamicLibrary.open` `libcore.dylib`（macOS 13.0+）/ `libcore.so`（Linux）/ `libcore.dll`（Windows），用 `lookupFunction` 绑定 14 个 Go 导出符号：`setupOnce` / `setup` / `start` / `stop` / `restart` / `parse` / `generateConfig` / `generateWarpConfig` / `selectOutbound` / `urlTest` / `startCommandClient` / `stopCommandClient` / `changeConfigOptions` / `freeString`（所有返回 C 字符串由 Dart 侧释放，耗时调用通过 `Isolate.run` 异步执行不阻塞 UI）。状态与分组通过 `ReceivePort` 由 Go 侧推回，日志落地在专属子目录 `clashmiao-logs/box.log`（启动超过 2 MiB 自动轮转，不触碰用户根目录文件）；同时 `sysproxy` 模块会在启动前快照系统代理设置并在停止或 `SIGINT`/`SIGTERM` 时幂等还原（直连或已有代理初态均可恢复）。
 
 **桌面端默认不走 TUN**（需 admin 权限）：`NetworkSettings` 的默认值是 `setSystemProxy = true`、`enableTun = false`，sing-box 在默认端口 `127.0.0.1:2080`（`mixedPort`）起 mixed inbound，系统代理指向这里。设置页的服务模式只提供「仅线路 / 系统线路」两档，不主动提供 TUN；但已持久化的 `enableTun = true`（旧版本、备份恢复、导入配置选项）不会被改写，照旧进启动配置（以足够权限运行时可用），界面把它显示为选中的 VPN 档并展示 TUN 相关设置，用户切到别的档后它就不再出现。
 

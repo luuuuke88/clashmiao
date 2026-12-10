@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -25,14 +26,19 @@ func (osRunner) Run(ctx context.Context, name string, args ...string) (string, e
 	return string(out), err
 }
 
+// ProxyTarget 表示本次会话曾经接管过的本地代理监听目标。
+type ProxyTarget struct {
+	Host string
+	Port int
+}
+
 // Snapshot 保存一次启动前捕获到的平台系统代理状态。
 type Snapshot struct {
-	GOOS       string
-	TargetHost string
-	TargetPort int
-	Darwin     *darwinSnapshot
-	Linux      *linuxSnapshot
-	Windows    *wininetState
+	GOOS    string
+	Targets []ProxyTarget
+	Darwin  *darwinSnapshot
+	Linux   *linuxSnapshot
+	Windows *wininetState
 }
 
 type driver interface {
@@ -42,14 +48,15 @@ type driver interface {
 
 // Guard 持有当前活跃会话的系统代理初始快照并保证并发安全与幂等恢复。
 type Guard struct {
-	goos    string
-	runner  Runner
-	wininet wininetStore
+	goos          string
+	runner        Runner
+	wininet       wininetStore
+	linuxUID      int
+	linuxSudoUser string
 
-	mu         sync.Mutex
-	snapshot   *Snapshot
-	targetHost string
-	targetPort int
+	mu       sync.Mutex
+	snapshot *Snapshot
+	targets  []ProxyTarget
 }
 
 // NewGuard 使用指定平台名与命令执行器构造 Guard。
@@ -57,7 +64,13 @@ func NewGuard(goos string, runner Runner) *Guard {
 	if runner == nil {
 		runner = osRunner{}
 	}
-	return &Guard{goos: goos, runner: runner, wininet: osWininetStore{}}
+	return &Guard{
+		goos:          goos,
+		runner:        runner,
+		wininet:       osWininetStore{},
+		linuxUID:      os.Getuid(),
+		linuxSudoUser: os.Getenv("SUDO_USER"),
+	}
 }
 
 // SystemProxyTarget 解析运行配置 JSON 中开启了 set_system_proxy 的入站监听地址和端口。
@@ -95,7 +108,7 @@ func (g *Guard) platformDriver() driver {
 	case "darwin":
 		return darwinDriver{r: g.runner}
 	case "linux":
-		return linuxDriver{r: g.runner}
+		return linuxDriver{r: g.runner, uid: g.linuxUID, sudoUser: g.linuxSudoUser}
 	case "windows":
 		return windowsDriver{store: g.wininet}
 	default:
@@ -103,13 +116,25 @@ func (g *Guard) platformDriver() driver {
 	}
 }
 
+func appendProxyTarget(dst []ProxyTarget, host string, port int) []ProxyTarget {
+	if port <= 0 {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing.Host == host && existing.Port == port {
+			return dst
+		}
+	}
+	return append(dst, ProxyTarget{Host: host, Port: port})
+}
+
 // BeforeStart 在启动开启了系统代理的服务前捕获初始状态。
 func (g *Guard) BeforeStart(ctx context.Context, setSystemProxy bool) error {
 	return g.BeforeStartWithTarget(ctx, setSystemProxy, "", 0)
 }
 
-// BeforeStartWithTarget 捕获初始系统代理，并记录本次接管的本地代理目标（host/port），
-// 供运行中发生网络切换后识别实际被改写过的服务。
+// BeforeStartWithTarget 捕获初始系统代理，并累计记录本次接管的本地代理目标（host/port），
+// 供运行中发生网络切换或热重载改端口后识别曾被改写过的全部服务。
 // 若已有尚未恢复的初始快照（例如重启 Restart），保留最初快照防止把自设代理覆盖进去。
 func (g *Guard) BeforeStartWithTarget(ctx context.Context, setSystemProxy bool, host string, port int) error {
 	if !setSystemProxy {
@@ -121,12 +146,8 @@ func (g *Guard) BeforeStartWithTarget(ctx context.Context, setSystemProxy bool, 
 	}
 	g.mu.Lock()
 	if g.snapshot != nil {
-		if port > 0 {
-			g.targetHost = host
-			g.targetPort = port
-			g.snapshot.TargetHost = host
-			g.snapshot.TargetPort = port
-		}
+		g.targets = appendProxyTarget(g.targets, host, port)
+		g.snapshot.Targets = appendProxyTarget(g.snapshot.Targets, host, port)
 		g.mu.Unlock()
 		return nil
 	}
@@ -138,17 +159,14 @@ func (g *Guard) BeforeStartWithTarget(ctx context.Context, setSystemProxy bool, 
 	}
 
 	g.mu.Lock()
+	g.targets = appendProxyTarget(g.targets, host, port)
 	if g.snapshot == nil {
-		if port > 0 {
-			g.targetHost = host
-			g.targetPort = port
-			snap.TargetHost = host
-			snap.TargetPort = port
-		} else if g.targetPort > 0 {
-			snap.TargetHost = g.targetHost
-			snap.TargetPort = g.targetPort
+		for _, t := range g.targets {
+			snap.Targets = appendProxyTarget(snap.Targets, t.Host, t.Port)
 		}
 		g.snapshot = snap
+	} else {
+		g.snapshot.Targets = appendProxyTarget(g.snapshot.Targets, host, port)
 	}
 	g.mu.Unlock()
 	return nil
@@ -168,6 +186,7 @@ func (g *Guard) RestoreOnStop(ctx context.Context) error {
 		g.mu.Lock()
 		if g.snapshot == snap {
 			g.snapshot = nil
+			g.targets = nil
 		}
 		g.mu.Unlock()
 		return nil
@@ -177,6 +196,7 @@ func (g *Guard) RestoreOnStop(ctx context.Context) error {
 		g.mu.Lock()
 		if g.snapshot == snap {
 			g.snapshot = nil
+			g.targets = nil
 		}
 		g.mu.Unlock()
 	}

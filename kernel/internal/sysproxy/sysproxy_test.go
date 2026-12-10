@@ -500,3 +500,130 @@ func TestDarwinCaptureErrorAbortsAndLinuxStrictCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinNetworkSwitchWithPortChangeAndProbeRetry(t *testing.T) {
+	// 1) Wi-Fi(12080) -> Ethernet(12080) -> 切回 Wi-Fi 后热重载改为 22080 -> Stop 两者都要恢复且不碰 Thunderbolt
+	state := map[string]map[string]string{
+		"Wi-Fi": {
+			"web":    "Enabled: No\nServer: \nPort: 0\n",
+			"secure": "Enabled: No\nServer: \nPort: 0\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+		"Ethernet": {
+			"web":    "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"secure": "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+		"Thunderbolt Bridge": {
+			"web":    "Enabled: No\nServer: \nPort: 0\n",
+			"secure": "Enabled: No\nServer: \nPort: 0\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+	}
+
+	probeEthFail := false
+	r := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "route" {
+				return "interface: en0\n", nil
+			}
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet\nThunderbolt Bridge\n", nil
+			case "-listallhardwareports":
+				return "Hardware Port: Wi-Fi\nDevice: en0\n\nHardware Port: Ethernet\nDevice: en1\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\n", nil
+			case "-getwebproxy":
+				if probeEthFail && args[1] == "Ethernet" {
+					return "", errors.New("probe timeout")
+				}
+				return state[args[1]]["web"], nil
+			case "-getsecurewebproxy":
+				return state[args[1]]["secure"], nil
+			case "-getsocksfirewallproxy":
+				return state[args[1]]["socks"], nil
+			case "-getautoproxyurl":
+				return state[args[1]]["auto"], nil
+			}
+			return "", nil
+		},
+	}
+
+	g := NewGuard("darwin", r)
+	if err := g.BeforeStartWithTarget(context.Background(), true, "127.0.0.1", 12080); err != nil {
+		t.Fatalf("BeforeStartWithTarget #1: %v", err)
+	}
+	// 运行中曾切换并改写 Ethernet 为 12080，而后切回 Wi-Fi 并热重载修改 mixed-port 为 22080
+	state["Ethernet"]["web"] = "Enabled: No\nServer: 127.0.0.1\nPort: 12080\n"
+	if err := g.BeforeStartWithTarget(context.Background(), true, "127.0.0.1", 22080); err != nil {
+		t.Fatalf("BeforeStartWithTarget #2: %v", err)
+	}
+
+	// 2) 首次恢复时若对 Ethernet 探测失败，RestoreOnStop 必须报错且保留快照待重试
+	probeEthFail = true
+	if err := g.RestoreOnStop(context.Background()); err == nil {
+		t.Fatal("expected RestoreOnStop error when Ethernet target probe fails")
+	}
+
+	// 3) 恢复探测正常后重试 RestoreOnStop，Ethernet 与 Wi-Fi 都必须还原且不碰 Thunderbolt
+	probeEthFail = false
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("retry RestoreOnStop: %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	for _, want := range []string{
+		"networksetup -setwebproxystate Wi-Fi off",
+		"networksetup -setwebproxy Ethernet 10.0.0.5 8080",
+		"networksetup -setwebproxystate Ethernet on",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "setwebproxystate Thunderbolt Bridge") {
+		t.Errorf("must not touch Thunderbolt Bridge:\n%s", joined)
+	}
+}
+
+func TestLinuxSudoUserWrapsCommandsAndBareRootFails(t *testing.T) {
+	// root 且无 SUDO_USER：拒绝操作并给出明确错误，避免误操作 /root
+	bareRoot := NewGuard("linux", &fakeRunner{})
+	bareRoot.linuxUID = 0
+	bareRoot.linuxSudoUser = ""
+	if err := bareRoot.BeforeStart(context.Background(), true); err == nil {
+		t.Fatal("expected error for root without SUDO_USER")
+	}
+
+	// root 且带 SUDO_USER：capture / restore 通过 su - <user> -c 执行且带空格/单引号键名正确转义
+	r := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "su" && len(args) == 4 && args[0] == "-" && args[1] == "alice" && args[2] == "-c" {
+				cmdStr := args[3]
+				switch {
+				case strings.Contains(cmdStr, "'gsettings' 'get' 'org.gnome.system.proxy' 'mode'"):
+					return "'manual'", nil
+				case strings.Contains(cmdStr, "'gsettings' 'get'"):
+					return "", nil
+				case strings.Contains(cmdStr, "kreadconfig"):
+					return "", exec.ErrNotFound
+				}
+			}
+			return "", nil
+		},
+	}
+	sudoGuard := NewGuard("linux", r)
+	sudoGuard.linuxUID = 0
+	sudoGuard.linuxSudoUser = "alice"
+	if err := sudoGuard.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart(sudo alice): %v", err)
+	}
+	if err := sudoGuard.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("RestoreOnStop(sudo alice): %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if !strings.Contains(joined, "su - alice -c 'gsettings' 'set' 'org.gnome.system.proxy' 'mode' 'manual'") {
+		t.Fatalf("expected su wrapped gsettings restore, got:\n%s", joined)
+	}
+}

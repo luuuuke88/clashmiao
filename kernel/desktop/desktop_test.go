@@ -146,9 +146,9 @@ func TestDesktopRuntimeLifecycleAndSysproxyRestore(t *testing.T) {
 		t.Fatalf("second Start = %v, want 'instance not stopped'", err)
 	}
 
-	// 确认 box.log 已生成（桌面 log.output 生效）
-	if _, err := os.Stat(filepath.Join(workDir, "box.log")); err != nil {
-		t.Fatalf("expected box.log to exist in workingDir: %v", err)
+	// 确认 clashmiao-logs/box.log 已生成（桌面专属 log.output 生效）
+	if _, err := os.Stat(filepath.Join(workDir, "clashmiao-logs", "box.log")); err != nil {
+		t.Fatalf("expected clashmiao-logs/box.log to exist in workingDir: %v", err)
 	}
 
 	if err := r.StartCommandClient(cmdStats, 101); err != nil {
@@ -368,8 +368,16 @@ func TestDesktopRuntimeConcurrentSameCommandModeSwitchErrAndLogTruncate(t *testi
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(workDir, "box.log")
+	logPath := filepath.Join(workDir, "clashmiao-logs", "box.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(logPath, make([]byte, maxDesktopLogBytes+64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 用户 Documents 根目录下的同名文件绝不能被应用启动截断。
+	userDocLog := filepath.Join(workDir, "box.log")
+	if err := os.WriteFile(userDocLog, make([]byte, maxDesktopLogBytes+128), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -423,13 +431,17 @@ func TestDesktopRuntimeConcurrentSameCommandModeSwitchErrAndLogTruncate(t *testi
 		t.Fatalf("Start: %v", err)
 	}
 
-	// 启动前超过 2 MiB 的 box.log 应被截断。
+	// 启动前超过 2 MiB 的专属日志 clashmiao-logs/box.log 应被截断，根目录用户文件保持原大小。
 	fi, err := os.Stat(logPath)
 	if err != nil {
 		t.Fatalf("Stat box.log: %v", err)
 	}
 	if fi.Size() >= maxDesktopLogBytes {
 		t.Fatalf("expected oversized box.log truncated, got size %d", fi.Size())
+	}
+	ufi, err := os.Stat(userDocLog)
+	if err != nil || ufi.Size() != maxDesktopLogBytes+128 {
+		t.Fatalf("expected user Documents/box.log untouched, got fi=%v err=%v", ufi, err)
 	}
 
 	// 两个协程并发启动相同 command=cmdStats 时，Stop() 仍须干净退出不阻塞。

@@ -684,7 +684,7 @@ void main() {
       });
     });
 
-    test('平台已推 Stopped 但 stop() 抛代理恢复错：进入 stopped 且保留 lastFailure', () {
+    test('平台已推 Stopped 但 stop() 抛代理恢复错：进入 stopped、保留失败并在下次断开重试 stop()', () {
       rig((async, b, p, snaps) {
         p.request(_on(1));
         async.flushMicrotasks();
@@ -697,13 +697,32 @@ void main() {
         p.request(_off(2));
         async.flushMicrotasks();
 
+        expect(stops(b), hasLength(1));
         expect(snaps.last.status, KernelStatus.stopped);
-        expect(snaps.last.lastFailure, isNotNull);
         expect(snaps.last.lastFailure?.seq, 2);
         expect(
           snaps.last.lastFailure?.message,
           contains('restore sysproxy locked'),
         );
+
+        // 第二次断开（此时状态已为 stopped）仍须真实重调一次原生 stop()，失败时保留新 seq 失败。
+        p.request(_off(3));
+        async.flushMicrotasks();
+        expect(stops(b), hasLength(2));
+        expect(snaps.last.status, KernelStatus.stopped);
+        expect(snaps.last.lastFailure?.seq, 3);
+
+        // 重试恢复成功后清除待恢复状态；后续再断开不重复调原生 stop()。
+        b.stopBehavior = () async {};
+        p.request(_off(4));
+        async.flushMicrotasks();
+        expect(stops(b), hasLength(3));
+        expect(snaps.last.status, KernelStatus.stopped);
+        expect(snaps.last.lastFailure?.seq, 3);
+
+        p.request(_off(5));
+        async.flushMicrotasks();
+        expect(stops(b), hasLength(3));
       });
     });
   });

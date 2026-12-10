@@ -42,7 +42,29 @@ type linuxSnapshot struct {
 }
 
 type linuxDriver struct {
-	r Runner
+	r        Runner
+	uid      int
+	sudoUser string
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func (d linuxDriver) runCmd(ctx context.Context, name string, args ...string) (string, error) {
+	if d.uid != 0 {
+		return d.r.Run(ctx, name, args...)
+	}
+	user := strings.TrimSpace(d.sudoUser)
+	if user == "" {
+		return "", errors.New("sysproxy linux: unable to access desktop proxy as root without SUDO_USER")
+	}
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, shellSingleQuote(name))
+	for _, a := range args {
+		parts = append(parts, shellSingleQuote(a))
+	}
+	return d.r.Run(ctx, "su", "-", user, "-c", strings.Join(parts, " "))
 }
 
 func isLinuxBackendUnavailable(ctx context.Context, err error, out string) bool {
@@ -172,7 +194,9 @@ func (d linuxDriver) Restore(ctx context.Context, s *Snapshot) error {
 			mode = "none"
 		}
 		if mode == "none" && g.HTTPEnabled == "" {
-			errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy.http", "enabled", "false"))
+			if _, err := d.runCmd(ctx, "gsettings", "set", "org.gnome.system.proxy.http", "enabled", "false"); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		errs = append(errs, d.gsettingsSet(ctx, "org.gnome.system.proxy", "mode", mode))
 	}
@@ -195,7 +219,7 @@ func (d linuxDriver) Restore(ctx context.Context, s *Snapshot) error {
 		} {
 			errs = append(errs, d.kdeSet(ctx, k.WriteCmd, kv[0], kv[1]))
 		}
-		if _, err := d.r.Run(ctx, "dbus-send", "--type=signal", "/KIO/Scheduler", "org.kde.KIO.Scheduler.reparseSlaveConfiguration", "string:''"); err != nil {
+		if _, err := d.runCmd(ctx, "dbus-send", "--type=signal", "/KIO/Scheduler", "org.kde.KIO.Scheduler.reparseSlaveConfiguration", "string:''"); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -203,12 +227,12 @@ func (d linuxDriver) Restore(ctx context.Context, s *Snapshot) error {
 }
 
 func (d linuxDriver) gsettingsGet(ctx context.Context, schema, key string) (string, error) {
-	out, err := d.r.Run(ctx, "gsettings", "get", schema, key)
+	out, err := d.runCmd(ctx, "gsettings", "get", schema, key)
 	return strings.TrimSpace(out), err
 }
 
 func (d linuxDriver) gsettingsSet(ctx context.Context, schema, key, val string) error {
-	_, err := d.r.Run(ctx, "gsettings", "set", schema, key, trimGSetting(val))
+	_, err := d.runCmd(ctx, "gsettings", "set", schema, key, trimGSetting(val))
 	return err
 }
 
@@ -217,11 +241,11 @@ func trimGSetting(s string) string {
 }
 
 func (d linuxDriver) kdeGet(ctx context.Context, cmd, key string) (string, error) {
-	out, err := d.r.Run(ctx, cmd, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key)
+	out, err := d.runCmd(ctx, cmd, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key)
 	return strings.TrimSpace(out), err
 }
 
 func (d linuxDriver) kdeSet(ctx context.Context, cmd, key, val string) error {
-	_, err := d.r.Run(ctx, cmd, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key, val)
+	_, err := d.runCmd(ctx, cmd, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key, val)
 	return err
 }

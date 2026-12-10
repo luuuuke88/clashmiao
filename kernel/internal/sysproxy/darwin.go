@@ -133,13 +133,21 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 		return nil
 	}
 	curDefault := d.defaultRouteService(ctx)
-	noHint := s.Darwin.InitialDefault == "" && curDefault == "" && s.TargetPort <= 0
+	noHint := s.Darwin.InitialDefault == "" && curDefault == "" && len(s.Targets) == 0
 	var errs []error
 	for _, svc := range s.Darwin.Services {
 		touched := noHint ||
 			svc.Name == s.Darwin.InitialDefault ||
-			(curDefault != "" && svc.Name == curDefault) ||
-			d.serviceMatchesTarget(ctx, svc.Name, s.TargetHost, s.TargetPort)
+			(curDefault != "" && svc.Name == curDefault)
+		if !touched && len(s.Targets) > 0 {
+			matched, err := d.serviceMatchesTarget(ctx, svc.Name, s.Targets)
+			if err != nil {
+				// 探测读取失败时拒绝清空快照，确保调用方保留重试恢复机会
+				errs = append(errs, err)
+				continue
+			}
+			touched = matched
+		}
 		if !touched {
 			continue
 		}
@@ -167,22 +175,23 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 	return joinErrors(errs)
 }
 
-func (d darwinDriver) serviceMatchesTarget(ctx context.Context, svcName, targetHost string, targetPort int) bool {
-	if targetPort <= 0 {
-		return false
+func (d darwinDriver) serviceMatchesTarget(ctx context.Context, svcName string, targets []ProxyTarget) (bool, error) {
+	if len(targets) == 0 {
+		return false, nil
 	}
-	portStr := strconv.Itoa(targetPort)
 	for _, cmd := range []string{"-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"} {
 		raw, err := d.r.Run(ctx, "networksetup", cmd, svcName)
 		if err != nil {
-			continue
+			return false, fmt.Errorf("sysproxy darwin probe %s(%s): %w", cmd, svcName, err)
 		}
 		ep := parseDarwinEndpoint(raw)
-		if ep.Port == portStr && isSelfProxyHost(ep.Server, targetHost) {
-			return true
+		for _, t := range targets {
+			if t.Port > 0 && ep.Port == strconv.Itoa(t.Port) && isSelfProxyHost(ep.Server, t.Host) {
+				return true, nil
+			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 func isSelfProxyHost(server, targetHost string) bool {

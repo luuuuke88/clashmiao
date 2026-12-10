@@ -1,0 +1,51 @@
+name: Notify Website
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已公开的稳定版 Release tag（留空则取最新正式 Release）'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve and verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_DISPATCH_TOKEN: ${{ secrets.WEB_DISPATCH_TOKEN }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$EVENT_TAG}"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          [ -n "$TAG" ] || { echo "::error::未能确定目标 Release tag"; exit 1; }
+          case "$TAG" in
+            *-rehearsal*)
+              echo "::notice::${TAG} 为排练 tag，跳过官网通知。"
+              exit 0
+              ;;
+          esac
+          if ! STATE="$(gh release view "$TAG" --json isDraft,isPrerelease \
+            -q '"draft=\(.isDraft) prerelease=\(.isPrerelease)"')"; then
+            echo "::error::无法读取 Release ${TAG} 状态"
+            exit 1
+          fi
+          case "$STATE" in
+            "draft=false prerelease=false")
+              bin/notify-website.sh "$TAG"
+              ;;
+            *)
+              echo "::notice::Release ${TAG} 状态为 ${STATE}（非公开稳定版），跳过官网通知。"
+              ;;
+          esac

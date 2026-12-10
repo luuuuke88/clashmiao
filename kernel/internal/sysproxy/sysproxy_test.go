@@ -3,6 +3,7 @@ package sysproxy
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -170,7 +171,7 @@ func TestLinuxPreExistingGnomeProxyRestored(t *testing.T) {
 				return gnome[args[1]+" "+args[2]], nil
 			}
 			if name == "kreadconfig6" || name == "kreadconfig5" {
-				return "", context.Canceled
+				return "", exec.ErrNotFound
 			}
 			return "", nil
 		},
@@ -335,5 +336,167 @@ func TestWindowsWinINetCasesAndRetryOnFailure(t *testing.T) {
 				t.Fatalf("expected no duplicate Apply, got %d", len(store.applied))
 			}
 		})
+	}
+}
+
+func TestDarwinNetworkSwitchRestoresBothAndSkipsUntouched(t *testing.T) {
+	// 初始：默认路由 Wi-Fi（直连），Ethernet 配有企业代理 10.0.0.5:8080，Thunderbolt 未改写
+	defaultIface := "en0"
+	state := map[string]map[string]string{
+		"Wi-Fi": {
+			"web":    "Enabled: No\nServer: \nPort: 0\n",
+			"secure": "Enabled: No\nServer: \nPort: 0\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+		"Ethernet": {
+			"web":    "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"secure": "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"socks":  "Enabled: No\nServer: corp-socks.local\nPort: 1080\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+		"Thunderbolt Bridge": {
+			"web":    "Enabled: No\nServer: \nPort: 0\n",
+			"secure": "Enabled: No\nServer: \nPort: 0\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+	}
+
+	r := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "route" {
+				return "   route to: default\n  interface: " + defaultIface + "\n", nil
+			}
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet\nThunderbolt Bridge\n", nil
+			case "-listallhardwareports":
+				return "Hardware Port: Wi-Fi\nDevice: en0\n\nHardware Port: Ethernet\nDevice: en1\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\n", nil
+			case "-getwebproxy":
+				return state[args[1]]["web"], nil
+			case "-getsecurewebproxy":
+				return state[args[1]]["secure"], nil
+			case "-getsocksfirewallproxy":
+				return state[args[1]]["socks"], nil
+			case "-getautoproxyurl":
+				return state[args[1]]["auto"], nil
+			}
+			return "", nil
+		},
+	}
+
+	g := NewGuard("darwin", r)
+	if err := g.BeforeStartWithTarget(context.Background(), true, "127.0.0.1", 12080); err != nil {
+		t.Fatalf("BeforeStartWithTarget: %v", err)
+	}
+	// 运行中切换到 Ethernet，然后 sing-box 在 Stop 前先禁用了代理但仍残余 Server/Port 127.0.0.1:12080，最后又切回 Wi-Fi
+	state["Ethernet"]["web"] = "Enabled: No\nServer: 127.0.0.1\nPort: 12080\n"
+	defaultIface = "en0"
+
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("RestoreOnStop: %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	for _, want := range []string{
+		"networksetup -setwebproxystate Wi-Fi off",
+		"networksetup -setwebproxy Ethernet 10.0.0.5 8080",
+		"networksetup -setwebproxystate Ethernet on",
+		"networksetup -setsocksfirewallproxy Ethernet corp-socks.local 1080",
+		"networksetup -setsocksfirewallproxystate Ethernet off",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing command %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "setwebproxystate Thunderbolt Bridge") || strings.Contains(joined, "setsocksfirewallproxystate Thunderbolt Bridge") {
+		t.Errorf("must not write untouched Thunderbolt Bridge:\n%s", joined)
+	}
+}
+
+func TestDarwinCaptureErrorAbortsAndLinuxStrictCapture(t *testing.T) {
+	// macOS: 任一端点读取报错必须阻断 Capture，不能返回空快照
+	errRunner := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "route" {
+				return "interface: en0\n", nil
+			}
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n", nil
+			case "-getwebproxy":
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			case "-getsecurewebproxy":
+				return "", errors.New("networksetup timeout")
+			}
+			return "", nil
+		},
+	}
+	if err := NewGuard("darwin", errRunner).BeforeStart(context.Background(), true); err == nil {
+		t.Fatal("expected error when darwin endpoint read fails")
+	}
+
+	// Linux: gsettings 子键失败必须报错阻断；mode=none / ProxyType=0 时也保留原保存子键
+	linuxErrRunner := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "gsettings" && args[2] == "mode" {
+				return "'manual'", nil
+			}
+			if name == "gsettings" {
+				return "", errors.New("dbus timed out")
+			}
+			return "", exec.ErrNotFound
+		},
+	}
+	if err := NewGuard("linux", linuxErrRunner).BeforeStart(context.Background(), true); err == nil {
+		t.Fatal("expected error when linux gsettings child key read fails")
+	}
+
+	gnomeNone := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "gsettings" {
+				if args[0] != "get" {
+					return "", nil
+				}
+				vals := map[string]string{
+					"org.gnome.system.proxy mode":         "'none'",
+					"org.gnome.system.proxy.http enabled": "false",
+					"org.gnome.system.proxy.http host":    "'corp.proxy.local'",
+					"org.gnome.system.proxy.http port":    "8888",
+				}
+				return vals[args[1]+" "+args[2]], nil
+			}
+			if name == "kreadconfig6" && args[len(args)-2] == "--key" {
+				if args[len(args)-1] == "ProxyType" {
+					return "0", nil
+				}
+				if args[len(args)-1] == "httpProxy" {
+					return "http://corp.proxy.local:8888", nil
+				}
+				return "", nil
+			}
+			if name == "kwriteconfig6" || name == "dbus-send" {
+				return "", nil
+			}
+			return "", exec.ErrNotFound
+		},
+	}
+	g := NewGuard("linux", gnomeNone)
+	if err := g.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart(linux none): %v", err)
+	}
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("RestoreOnStop(linux none): %v", err)
+	}
+	joined := strings.Join(gnomeNone.calls, "\n")
+	for _, want := range []string{
+		"gsettings set org.gnome.system.proxy.http host corp.proxy.local",
+		"gsettings set org.gnome.system.proxy mode none",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key httpProxy http://corp.proxy.local:8888",
+		"kwriteconfig6 --file kioslaverc --group Proxy Settings --key ProxyType 0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
 	}
 }

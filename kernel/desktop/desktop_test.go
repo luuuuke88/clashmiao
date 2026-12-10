@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -359,4 +360,115 @@ func TestDesktopRuntimeRestartFailNoDeadlockAndModeSwitchRestoresProxy(t *testin
 	close(doneStop)
 	wg.Wait()
 	_ = r.Stop()
+}
+
+func TestDesktopRuntimeConcurrentSameCommandModeSwitchErrAndLogTruncate(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(workDir, "box.log")
+	if err := os.WriteFile(logPath, make([]byte, maxDesktopLogBytes+64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	failRestore := true
+	runner := &mockSysProxyRunner{
+		handler: func(_ string, args []string) (string, error) {
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n", nil
+			case "-getwebproxy":
+				return "Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n", nil
+			case "-getsecurewebproxy", "-getsocksfirewallproxy":
+				return "Enabled: No\nServer: \nPort: 0\n", nil
+			case "-getautoproxyurl":
+				return "URL: (null)\nEnabled: No\n", nil
+			case "-setwebproxy", "-setwebproxystate":
+				mu.Lock()
+				shouldFail := failRestore
+				mu.Unlock()
+				if shouldFail {
+					return "", errors.New("restore locked")
+				}
+			}
+			return "", nil
+		},
+	}
+
+	r := newDesktopRuntime("darwin", runner, nil)
+	if err := r.Setup(filepath.Join(dir, "base"), workDir, filepath.Join(dir, "temp"), 0, false); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	rawSub := filepath.Join(dir, "sub.json")
+	profilePath := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(rawSub, []byte(`{"outbounds":[{"type":"shadowsocks","tag":"node-1","server":"127.0.0.1","server_port":8388,"method":"aes-128-gcm","password":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Parse(profilePath, rawSub, false); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	// 必须先通过 BeforeStart 注入快照，配置内 keep set-system-proxy:false，避免单测修改宿主机真实系统代理。
+	if err := r.proxyGuard.BeforeStart(context.Background(), true); err != nil {
+		t.Fatalf("BeforeStart: %v", err)
+	}
+	p1 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p1) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(profilePath, false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// 启动前超过 2 MiB 的 box.log 应被截断。
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("Stat box.log: %v", err)
+	}
+	if fi.Size() >= maxDesktopLogBytes {
+		t.Fatalf("expected oversized box.log truncated, got size %d", fi.Size())
+	}
+
+	// 两个协程并发启动相同 command=cmdStats 时，Stop() 仍须干净退出不阻塞。
+	var workers sync.WaitGroup
+	stopConc := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		port := int64(301 + i)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				select {
+				case <-stopConc:
+					return
+				default:
+					_ = r.StartCommandClient(cmdStats, port)
+				}
+			}
+		}()
+	}
+
+	// 热切到 set-system-proxy:false 且恢复报错时，Restart 必须报错而非吞错。
+	p2 := freeLoopbackPort(t)
+	if err := r.ChangeConfigOptions(`{"mixed-port":` + itoa(p2) + `,"local-dns-port":0,"enable-tun":false,"set-system-proxy":false}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Restart(profilePath, false); err == nil {
+		close(stopConc)
+		workers.Wait()
+		t.Fatal("expected Restart to return error when sysproxy restore fails on mode switch")
+	}
+
+	close(stopConc)
+	workers.Wait()
+
+	mu.Lock()
+	failRestore = false
+	mu.Unlock()
+	if err := r.Stop(); err != nil {
+		t.Fatalf("expected Stop retry to restore sysproxy cleanly, got: %v", err)
+	}
 }

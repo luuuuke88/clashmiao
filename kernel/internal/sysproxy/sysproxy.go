@@ -27,10 +27,12 @@ func (osRunner) Run(ctx context.Context, name string, args ...string) (string, e
 
 // Snapshot 保存一次启动前捕获到的平台系统代理状态。
 type Snapshot struct {
-	GOOS    string
-	Darwin  *darwinSnapshot
-	Linux   *linuxSnapshot
-	Windows *wininetState
+	GOOS       string
+	TargetHost string
+	TargetPort int
+	Darwin     *darwinSnapshot
+	Linux      *linuxSnapshot
+	Windows    *wininetState
 }
 
 type driver interface {
@@ -44,8 +46,10 @@ type Guard struct {
 	runner  Runner
 	wininet wininetStore
 
-	mu       sync.Mutex
-	snapshot *Snapshot
+	mu         sync.Mutex
+	snapshot   *Snapshot
+	targetHost string
+	targetPort int
 }
 
 // NewGuard 使用指定平台名与命令执行器构造 Guard。
@@ -56,22 +60,34 @@ func NewGuard(goos string, runner Runner) *Guard {
 	return &Guard{goos: goos, runner: runner, wininet: osWininetStore{}}
 }
 
-// HasSetSystemProxy 检查运行配置 JSON 是否在任一 inbound 上开启了 set_system_proxy。
-func HasSetSystemProxy(configJSON string) bool {
+// SystemProxyTarget 解析运行配置 JSON 中开启了 set_system_proxy 的入站监听地址和端口。
+func SystemProxyTarget(configJSON string) (enabled bool, host string, port int) {
 	var cfg struct {
 		Inbounds []struct {
-			SetSystemProxy bool `json:"set_system_proxy"`
+			Listen         string `json:"listen"`
+			ListenPort     int    `json:"listen_port"`
+			SetSystemProxy bool   `json:"set_system_proxy"`
 		} `json:"inbounds"`
 	}
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
-		return false
+		return false, "", 0
 	}
 	for _, inb := range cfg.Inbounds {
 		if inb.SetSystemProxy {
-			return true
+			h := strings.TrimSpace(inb.Listen)
+			if h == "" {
+				h = "127.0.0.1"
+			}
+			return true, h, inb.ListenPort
 		}
 	}
-	return false
+	return false, "", 0
+}
+
+// HasSetSystemProxy 检查运行配置 JSON 是否在任一 inbound 上开启了 set_system_proxy。
+func HasSetSystemProxy(configJSON string) bool {
+	ok, _, _ := SystemProxyTarget(configJSON)
+	return ok
 }
 
 func (g *Guard) platformDriver() driver {
@@ -88,8 +104,14 @@ func (g *Guard) platformDriver() driver {
 }
 
 // BeforeStart 在启动开启了系统代理的服务前捕获初始状态。
-// 若已有尚未恢复的初始快照（例如重启 Restart），保留最初快照防止把自设代理覆盖进去。
 func (g *Guard) BeforeStart(ctx context.Context, setSystemProxy bool) error {
+	return g.BeforeStartWithTarget(ctx, setSystemProxy, "", 0)
+}
+
+// BeforeStartWithTarget 捕获初始系统代理，并记录本次接管的本地代理目标（host/port），
+// 供运行中发生网络切换后识别实际被改写过的服务。
+// 若已有尚未恢复的初始快照（例如重启 Restart），保留最初快照防止把自设代理覆盖进去。
+func (g *Guard) BeforeStartWithTarget(ctx context.Context, setSystemProxy bool, host string, port int) error {
 	if !setSystemProxy {
 		return nil
 	}
@@ -98,11 +120,17 @@ func (g *Guard) BeforeStart(ctx context.Context, setSystemProxy bool) error {
 		return nil
 	}
 	g.mu.Lock()
-	alreadyHas := g.snapshot != nil
-	g.mu.Unlock()
-	if alreadyHas {
+	if g.snapshot != nil {
+		if port > 0 {
+			g.targetHost = host
+			g.targetPort = port
+			g.snapshot.TargetHost = host
+			g.snapshot.TargetPort = port
+		}
+		g.mu.Unlock()
 		return nil
 	}
+	g.mu.Unlock()
 
 	snap, err := drv.Capture(ctx)
 	if err != nil {
@@ -111,6 +139,15 @@ func (g *Guard) BeforeStart(ctx context.Context, setSystemProxy bool) error {
 
 	g.mu.Lock()
 	if g.snapshot == nil {
+		if port > 0 {
+			g.targetHost = host
+			g.targetPort = port
+			snap.TargetHost = host
+			snap.TargetPort = port
+		} else if g.targetPort > 0 {
+			snap.TargetHost = g.targetHost
+			snap.TargetPort = g.targetPort
+		}
 		g.snapshot = snap
 	}
 	g.mu.Unlock()

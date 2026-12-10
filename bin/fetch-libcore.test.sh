@@ -31,8 +31,9 @@ check() { # <描述> <命令...>
 
 [ -f "$FETCH" ] || { echo "FAIL  脚本不存在：$FETCH"; exit 1; }
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d)" || { echo "FAIL  无法创建临时目录" >&2; exit 1; }
+[ -n "$WORK" ] && [ -d "$WORK" ] || { echo "FAIL  临时目录无效：$WORK" >&2; exit 1; }
+trap '[ -n "${WORK:-}" ] && rm -rf "$WORK"' EXIT
 
 sha() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'
@@ -232,6 +233,10 @@ check "6 注释里引用了未登记 tag：失败" test "$RC" -ne 0
 new_tree
 echo "$(printf '%064d' 2)  $MAIN_TAG/libcore.aar" >>"$T/tools/kernel/libcore-checksums.txt"; run_checker
 check "6 重复条目：失败" test "$RC" -ne 0
+
+new_tree
+: >"$T/.github/workflows/ci.yml"; run_checker
+check "6 ci.yml 缺少 LIBCORE_TAG：失败" test "$RC" -ne 0
 
 echo "---"
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

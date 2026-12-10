@@ -14,8 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
-
-	"github.com/luuuuke88/clashmiao/kernel/internal/sysproxy"
 )
 
 var (
@@ -144,5 +142,3 @@ func freeString(ptr *C.char) {
 
 // 编译 -buildmode=c-shared 时需要 main 函数入口。
 func main() {}
-
-var _ = sysproxy.HasSetSystemProxy

@@ -14,8 +14,9 @@ git push origin v0.1.0
 这条流水线的每一步都单独验证过，但**首次真实发版是它的第一次端到端运行**。
 手动触发 `Release` 时请使用 `*-rehearsal*` 排练 tag（例如 `v0.3.0-rehearsal-1`，会强制生成 **draft** 且不触发官网同步）：
 
-- 排练 tag 在未配 Apple 签名/公证凭据时允许跳过公证并给出 warning；
-- **正式版本号**（非 `*-rehearsal*`）即便在手动触发时勾选 `draft=true`，也会**强制执行 Apple 签名与公证**，避免发出可在 Releases 页面直接 Publish 的未公证正式安装包。
+- 排练 tag 强制携带 `--draft --prerelease` 且校验同 SHA，未配 Apple 签名/公证凭据时允许跳过公证并给出 warning，核验产物后请直接删除、勿点 Publish；
+- **正式版本号**（非 `*-rehearsal*`）即便在手动触发时勾选 `draft=true`，也会**强制执行 Apple 签名与公证**（并在 Releases 页面核验后再 Publish，必要时手动在 Actions 触发官网同步）；
+- **预发布后缀**（如 `v2.0.0-beta.1` / `v0.3.0-rc.1`）自动标为 `--prerelease`，不会触发官网正式版通知或客户端 `releases/latest` 升级提醒。
 
 ## 发布产物
 
@@ -62,7 +63,7 @@ debug 构建仍带 x86_64，供 CI 的 `smoke-android` 在 ubuntu runner 的 x86
 
 ### 全端全绿硬门禁
 
-`publish` 必须同时满足 `quality`、`kernel`、`android`、`macos`、`windows`、`linux` **全部 `success`** 才执行；`bin/collect-release-assets.sh` 显式核对四平台主包（Android APK、macOS DMG、Windows Setup.exe、Linux .deb）及 `SHA256SUMS.txt` 全部齐全。排练 tag（`*-rehearsal*`）强制只发布 draft 且锁构建 SHA、不通知官网；已公开的正式 Release 禁止通过 `--clobber` 覆盖。
+`publish` 必须同时满足 `quality`、`kernel`、`android`、`macos`、`windows`、`linux` **全部 `success`** 才执行；`bin/collect-release-assets.sh` 显式核对四平台主包（Android APK、macOS DMG、Windows Setup.exe、Linux .deb）及 `SHA256SUMS.txt` 全部齐全。无论正式版本还是排练草稿，已存在的同名 Release 一律禁止覆盖（含 `--clobber`），且发布前都会向远端重新核对 tag SHA 并用 `--verify-tag` 锁死来源提交。
 
 ## 版本号来自 tag，不是 pubspec
 

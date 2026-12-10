@@ -36,6 +36,7 @@ jobs:
     outputs:
       version_name: ${{ steps.version.outputs.name }}
       is_rehearsal: ${{ steps.version.outputs.is_rehearsal }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
       # 不指定 ref：checkout 默认取 github.sha——tag push 时就是该 tag 指向的
       # commit，手动触发（排练）时就是分支头。写死 ref: RELEASE_TAG 的话，
@@ -51,17 +52,21 @@ jobs:
         shell: bash
         run: |
           # v1.2.3 -> 1.2.3。flutter --build-name 只接受 x.y.z，带 v 前缀会被
-          # 当成非法版本；tag 里可能有的 -beta / -rehearsal 后缀一并去掉。
-          NAME="${RELEASE_TAG#v}"
-          NAME="${NAME%%-*}"
-          case "$NAME" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$RELEASE_TAG' 推导不出合法版本号（需要 vX.Y.Z 形式）"; exit 1 ;;
-          esac
+          # 当成非法版本；严格匹配 SemVer 形式并区分预发布与排练后缀。
+          if ! [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::tag '$RELEASE_TAG' 格式非法（需要 vX.Y.Z 或 vX.Y.Z-<prerelease>）"
+            exit 1
+          fi
+          NAME="${BASH_REMATCH[1]}"
+          SUFFIX="${BASH_REMATCH[2]:-}"
           case "$RELEASE_TAG" in
             *-rehearsal*) IS_REHEARSAL="true" ;;
             *)            IS_REHEARSAL="false" ;;
           esac
+          IS_PRERELEASE="false"
+          if [ -n "$SUFFIX" ]; then
+            IS_PRERELEASE="true"
+          fi
           # 若远端已存在同名 tag，必须指向本次构建的 GITHUB_SHA，防止提交 B 的包挂到提交 A 的 tag 下。
           TAG_PEEL="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | awk '{print $1}' | head -n 1)"
           TAG_OBJ="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" | awk '{print $1}' | head -n 1)"
@@ -72,7 +77,8 @@ jobs:
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "is_rehearsal=$IS_REHEARSAL" >> "$GITHUB_OUTPUT"
-          echo "推导版本: $NAME (build ${{ github.run_number }}, rehearsal=$IS_REHEARSAL)"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "推导版本: $NAME (build ${{ github.run_number }}, rehearsal=$IS_REHEARSAL, prerelease=$IS_PRERELEASE)"
       # 托盘插件的原生资源钩子会在 host（Linux）上编译 C++，需要 GTK 3 / X11 / Xi 头文件。
       - run: sudo apt-get update -y && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - run: flutter pub get
@@ -634,42 +640,62 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IS_REHEARSAL: ${{ needs.quality.outputs.is_rehearsal }}
+          IS_PRERELEASE: ${{ needs.quality.outputs.is_prerelease }}
           INPUT_DRAFT: ${{ inputs.draft }}
         run: |
-          WANT_DRAFT="false"
-          DRAFT_FLAG=""
-          if [ "$IS_REHEARSAL" = "true" ] || [ "$INPUT_DRAFT" = "true" ]; then
-            WANT_DRAFT="true"
-            DRAFT_FLAG="--draft"
-            echo "::notice::发成 draft（只有协作者可见）。确认无误后在 Releases 页面点 Publish，或直接删掉。"
+          RELEASE_FLAGS=()
+          IS_DRAFT="false"
+          if [ "$IS_REHEARSAL" = "true" ]; then
+            IS_DRAFT="true"
+            RELEASE_FLAGS+=(--draft --prerelease)
+            echo "::notice::排练草稿（含 --prerelease，只有协作者可见）。核验产物和 SHA256SUMS 后请直接删除，不要对外 Publish。"
+          else
+            if [ "$INPUT_DRAFT" = "true" ]; then
+              IS_DRAFT="true"
+              RELEASE_FLAGS+=(--draft)
+              echo "::notice::已生成正式版本草稿。核验签名/公证后点 Publish，并在 Actions 页面按需补发官网通知。"
+            fi
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              RELEASE_FLAGS+=(--prerelease)
+            fi
           fi
+
           mapfile -t ASSET_FILES < <(
             find "$RUNNER_TEMP/release-assets" -maxdepth 1 -type f | sort
           )
           [ ${#ASSET_FILES[@]} -gt 0 ] || { echo "::error::暂存目录里没有文件"; exit 1; }
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            if [ "$IS_REHEARSAL" != "true" ]; then
-              echo "::error::正式 Release ${RELEASE_TAG} 已存在，禁止原地覆盖或更新草稿；请核验后删除旧草稿或发布新版本号。"
+            echo "::error::Release ${RELEASE_TAG} 已存在，禁止原地更新或 --clobber 覆盖；请删除旧草稿或改用新版本号/序号。"
+            exit 1
+          fi
+
+          # 发布前再次向远端核对 tag SHA，防止构建期间同名 tag 被创建/移动到其他提交（TOCTOU）。
+          TAG_PEEL="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | awk '{print $1}' | head -n 1)"
+          TAG_OBJ="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" | awk '{print $1}' | head -n 1)"
+          TAG_SHA="${TAG_PEEL:-$TAG_OBJ}"
+          if [ -n "$TAG_SHA" ]; then
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::发布前复核失败：远端 tag ${RELEASE_TAG} 指向 ${TAG_SHA}，与当前构建提交 ${GITHUB_SHA} 不一致"
               exit 1
             fi
-            EXISTING_STATE="$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish -q '"\(.isDraft)|\(.targetCommitish)"')"
-            EXISTING_DRAFT="${EXISTING_STATE%%|*}"
-            EXISTING_SHA="${EXISTING_STATE#*|}"
-            if [ "$EXISTING_DRAFT" != "true" ]; then
-              echo "::error::排练 Release ${RELEASE_TAG} 已被公开，禁止覆盖。"
-              exit 1
-            fi
-            if [ "$EXISTING_SHA" != "$GITHUB_SHA" ]; then
-              echo "::error::排练草稿 ${RELEASE_TAG} 绑定在 ${EXISTING_SHA}，与当前构建 ${GITHUB_SHA} 不一致，禁止用其它提交产物覆盖。"
-              exit 1
-            fi
-            gh release edit "$RELEASE_TAG" --notes-file notes.md
-            gh release upload "$RELEASE_TAG" "${ASSET_FILES[@]}" --clobber
-          else
-            # shellcheck disable=SC2086  # DRAFT_FLAG 要么为空要么为 --draft
-            gh release create "$RELEASE_TAG" $DRAFT_FLAG \
+            gh release create "$RELEASE_TAG" "${RELEASE_FLAGS[@]}" \
+              --verify-tag \
+              --title "ClashMiao ${RELEASE_TAG#v}" \
+              --notes-file notes.md \
+              "${ASSET_FILES[@]}"
+          elif [ "$IS_DRAFT" = "true" ]; then
+            gh release create "$RELEASE_TAG" "${RELEASE_FLAGS[@]}" \
               --target "$GITHUB_SHA" \
+              --title "ClashMiao ${RELEASE_TAG#v}" \
+              --notes-file notes.md \
+              "${ASSET_FILES[@]}"
+          else
+            # 正式或公开 prerelease 手动发布且远端尚未建 tag：先将 tag 锁定推送到 GITHUB_SHA，再用 --verify-tag 发布。
+            git tag "$RELEASE_TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${RELEASE_TAG}"
+            gh release create "$RELEASE_TAG" "${RELEASE_FLAGS[@]}" \
+              --verify-tag \
               --title "ClashMiao ${RELEASE_TAG#v}" \
               --notes-file notes.md \
               "${ASSET_FILES[@]}"
@@ -678,7 +704,7 @@ jobs:
 
   notify-website:
     needs: [quality, publish]
-    if: ${{ needs.quality.result == 'success' && needs.publish.result == 'success' && needs.quality.outputs.is_rehearsal != 'true' && (github.event_name == 'push' || inputs.draft == false) }}
+    if: ${{ needs.quality.result == 'success' && needs.publish.result == 'success' && needs.quality.outputs.is_rehearsal != 'true' && needs.quality.outputs.is_prerelease != 'true' && (github.event_name == 'push' || inputs.draft == false) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

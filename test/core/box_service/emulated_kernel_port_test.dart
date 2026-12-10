@@ -683,6 +683,29 @@ void main() {
         expect(snaps.last.status, KernelStatus.stopped);
       });
     });
+
+    test('平台已推 Stopped 但 stop() 抛代理恢复错：进入 stopped 且保留 lastFailure', () {
+      rig((async, b, p, snaps) {
+        p.request(_on(1));
+        async.flushMicrotasks();
+        expect(snaps.last.status, KernelStatus.started);
+
+        b.stopBehavior = () async {
+          b.status.add(const BoxStopped());
+          throw Exception('restore sysproxy locked');
+        };
+        p.request(_off(2));
+        async.flushMicrotasks();
+
+        expect(snaps.last.status, KernelStatus.stopped);
+        expect(snaps.last.lastFailure, isNotNull);
+        expect(snaps.last.lastFailure?.seq, 2);
+        expect(
+          snaps.last.lastFailure?.message,
+          contains('restore sysproxy locked'),
+        );
+      });
+    });
   });
 
   group('配置重载', () {

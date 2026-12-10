@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -74,7 +73,6 @@ type desktopRuntime struct {
 	opMu sync.Mutex // 串行化 Start / Stop / Restart，避免并发启停交错
 
 	mu         sync.Mutex
-	baseDir    string
 	workingDir string
 	tempDir    string
 	statusPort int64
@@ -145,7 +143,6 @@ func (r *desktopRuntime) Setup(baseDir, workingDir, tempDir string, statusPort i
 		}
 	}
 	r.mu.Lock()
-	r.baseDir = baseDir
 	r.workingDir = workingDir
 	r.tempDir = tempDir
 	r.statusPort = statusPort
@@ -176,6 +173,24 @@ func (r *desktopRuntime) Parse(outPath, inPath string, debug bool) error {
 	return subscription.ParseFile(outPath, inPath, debug)
 }
 
+const maxDesktopLogBytes = 2 * 1024 * 1024
+
+func (r *desktopRuntime) logFilePath(workingDir string) string {
+	if workingDir == "" {
+		return ""
+	}
+	return filepath.Join(workingDir, "box.log")
+}
+
+func truncateOversizedLog(logPath string) {
+	if logPath == "" {
+		return
+	}
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > maxDesktopLogBytes {
+		_ = os.Truncate(logPath, 0)
+	}
+}
+
 func (r *desktopRuntime) buildRuntimeConfig(profilePath string) ([]byte, error) {
 	raw, err := os.ReadFile(profilePath)
 	if err != nil {
@@ -189,10 +204,7 @@ func (r *desktopRuntime) buildRuntimeConfig(profilePath string) ([]byte, error) 
 	dir := r.workingDir
 	r.mu.Unlock()
 
-	logPath := ""
-	if dir != "" {
-		logPath = filepath.Join(dir, "box.log")
-	}
+	logPath := r.logFilePath(dir)
 	out, _, err := build.BuildJSON(raw, o, build.DesktopEnv(r.goos, logPath))
 	if err != nil {
 		return nil, err
@@ -234,14 +246,16 @@ func (r *desktopRuntime) Start(configPath string, disableMemoryLimit bool) error
 		return err
 	}
 
-	hasSysProxy := sysproxy.HasSetSystemProxy(string(built))
+	hasSysProxy, proxyHost, proxyPort := sysproxy.SystemProxyTarget(string(built))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = r.proxyGuard.BeforeStart(ctx, hasSysProxy)
+	err = r.proxyGuard.BeforeStartWithTarget(ctx, hasSysProxy, proxyHost, proxyPort)
 	cancel()
 	if err != nil {
 		r.pushStatus("Stopped")
 		return fmt.Errorf("capture sysproxy before start: %w", err)
 	}
+
+	truncateOversizedLog(r.logFilePath(workingDir))
 
 	svc := daemon.NewStartedService(daemon.ServiceOptions{
 		Context:           baseServiceContext(workingDir, tempDir),
@@ -317,11 +331,11 @@ func (r *desktopRuntime) Restart(configPath string, disableMemoryLimit bool) err
 		return err
 	}
 
-	hasSysProxy := sysproxy.HasSetSystemProxy(string(built))
+	hasSysProxy, proxyHost, proxyPort := sysproxy.SystemProxyTarget(string(built))
 	if hasSysProxy {
-		// BeforeStart 在已有快照时会保持初始代理，不被中途运行态覆盖
+		// BeforeStartWithTarget 在已有快照时会保持初始代理并同步新接管目标端口
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err = r.proxyGuard.BeforeStart(ctx, true)
+		err = r.proxyGuard.BeforeStartWithTarget(ctx, true, proxyHost, proxyPort)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("capture sysproxy before restart: %w", err)
@@ -342,13 +356,17 @@ func (r *desktopRuntime) Restart(configPath string, disableMemoryLimit bool) err
 		r.pushStatus("Stopped")
 		return err
 	}
+	var modeRestoreErr error
 	if !hasSysProxy {
-		// 热切至「仅线路」时立即归还原系统代理，不延后到彻底断开
+		// 热切至「仅线路」时立即归还原系统代理，失败需回传给调用方以保留告警与重试能力
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = r.proxyGuard.RestoreOnStop(rctx)
+		modeRestoreErr = r.proxyGuard.RestoreOnStop(rctx)
 		rcancel()
 	}
 	r.pushStatus("Started")
+	if modeRestoreErr != nil {
+		return fmt.Errorf("restore sysproxy on mode switch: %w", modeRestoreErr)
+	}
 	return nil
 }
 
@@ -402,22 +420,24 @@ func (r *desktopRuntime) StartCommandClient(command int32, port int64) error {
 		return fmt.Errorf("unsupported command %d", command)
 	}
 
-	r.StopCommandClient(command)
-
 	r.mu.Lock()
 	svc := r.svc
 	if svc == nil {
 		r.mu.Unlock()
 		return errors.New("service is not running")
 	}
+	prevCancel, hasPrev := r.streams[command]
 	ctx, cancel := context.WithCancel(context.Background())
 	r.streams[command] = cancel
 	if command == cmdGroups {
 		r.groupsPort = port
 	}
-	// 在持锁状态下计数，防止与 detachServiceAndStopStreams 中的 Wait 发生竞态死锁。
+	// 在同一锁下原子替换取消句柄并增加计数，防止并发同 command 覆盖旧句柄导致 Wait 永久阻塞。
 	r.streamWG.Add(1)
 	r.mu.Unlock()
+	if hasPrev && prevCancel != nil {
+		prevCancel()
+	}
 	go func() {
 		defer r.streamWG.Done()
 		switch command {
@@ -523,5 +543,3 @@ type fnStreamServer[T any] struct {
 
 func (s *fnStreamServer[T]) Context() context.Context { return s.ctx }
 func (s *fnStreamServer[T]) Send(m *T) error          { return s.send(m) }
-
-var _ = runtime.GOOS

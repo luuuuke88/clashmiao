@@ -16,7 +16,7 @@ const wchar_t kSingleInstanceMutexName[] = L"ClashMiao_SingleInstance_Mutex";
 // 里直接把 title 传给 CreateWindowExW 作为窗口文本，没有被后续代码改过）。
 // 找不到窗口不算错误，就单纯放弃激活，直接退出当前（重复启动的）进程。
 void ActivateExistingInstance() {
-  HWND existing = ::FindWindowW(nullptr, L"ClashMiao");
+  HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"ClashMiao");
   if (existing == nullptr) {
     return;
   }
@@ -38,16 +38,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   HANDLE single_instance_mutex =
       ::CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-    // 优先通过 app_links 转发命令行链接；若主实例尚在建窗中或来自不同安装路径，短暂等待后按窗口标题兜底转发。
+    // 优先且仅通过 app_links（类名 + 同可执行文件路径校验）转发，防止将订阅 URI 泄漏给同名无关窗口。
     bool delivered = false;
     for (int attempt = 0; attempt < 10; ++attempt) {
       if (SendAppLinkToInstance()) {
-        delivered = true;
-        break;
-      }
-      HWND existing = ::FindWindowW(nullptr, L"ClashMiao");
-      if (existing != nullptr && SendAppLink(existing)) {
-        ActivateExistingInstance();
         delivered = true;
         break;
       }
@@ -59,7 +53,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (single_instance_mutex != nullptr) {
       ::CloseHandle(single_instance_mutex);
     }
-    return EXIT_SUCCESS;
+    const bool hasExtraArgs = !GetCommandLineArguments().empty();
+    return (!delivered && hasExtraArgs) ? EXIT_FAILURE : EXIT_SUCCESS;
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a

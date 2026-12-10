@@ -44,7 +44,10 @@ abstract class CorePlatform : Platform {
         dstAddr: String,
         dstPort: Int,
     ): String {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "android: connection owner lookup needs API 29" }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // API 26-28 缺少 ConnectivityManager.getConnectionOwnerUid，交由 Go 内核 procfs 兜底。
+            return PlatformJson.owner(Process.INVALID_UID, emptyList())
+        }
         val uid = Application.connectivity.getConnectionOwnerUid(
             protocol,
             InetSocketAddress(srcAddr, srcPort),

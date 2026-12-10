@@ -485,10 +485,8 @@ class EmulatedKernelPort implements KernelPort {
       try {
         await _service.stop();
       } catch (e) {
-        if (_native is! BoxStopped) {
-          error = _Fault(KernelFailureCode.unknown, _describe(e));
-          exec.callFailed = true;
-        }
+        error = _Fault(KernelFailureCode.unknown, _describe(e));
+        exec.callFailed = true;
       }
       exec.callReturned = true;
       if (_native is BoxStopped) exec.stoppedSeen = true;
@@ -504,7 +502,15 @@ class EmulatedKernelPort implements KernelPort {
     }
     // 超时或停止调用失败；此时没有任何在途的平台调用。
     if (_native is BoxStopped) {
-      // 迟到的成功：平台其实已经停了（failure 作为历史保留）。
+      // 迟到的成功，或内核已停但清理/代理恢复报错：保留 failure 后进入 stopped。
+      if (error != null && _appliedSeq == seq) {
+        _failure = KernelFailure(
+          code: error.code,
+          message: error.message,
+          attempt: _attempt,
+          seq: seq,
+        );
+      }
       _markStopped();
       return;
     }

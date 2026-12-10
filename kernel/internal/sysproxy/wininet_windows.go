@@ -34,10 +34,10 @@ var (
 
 type internetPerConnOptionList struct {
 	dwSize        uint32
-	pszConnection uintptr
+	pszConnection *uint16
 	dwOptionCount uint32
 	dwOptionError uint32
-	pOptions      uintptr
+	pOptions      *internetPerConnOption
 }
 
 type internetPerConnOption struct {
@@ -47,18 +47,35 @@ type internetPerConnOption struct {
 
 type osWininetStore struct{}
 
-func (osWininetStore) Query() (wininetState, error) {
-	options := [4]internetPerConnOption{
-		{dwOption: internetPerConnFlags},
-		{dwOption: internetPerConnProxyServer},
-		{dwOption: internetPerConnProxyBypass},
-		{dwOption: internetPerConnAutoconfigUrl},
+func ensureWininetProcs() error {
+	for _, p := range []*windows.LazyProc{procInternetQueryOptW, procInternetSetOptW, procGlobalFree} {
+		if err := p.Find(); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func (osWininetStore) Query() (wininetState, error) {
+	if err := ensureWininetProcs(); err != nil {
+		return wininetState{}, err
+	}
+	options := new([4]internetPerConnOption)
+	options[0].dwOption = internetPerConnFlags
+	options[1].dwOption = internetPerConnProxyServer
+	options[2].dwOption = internetPerConnProxyBypass
+	options[3].dwOption = internetPerConnAutoconfigUrl
+
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	pinner.Pin(&options[0])
+
 	list := internetPerConnOptionList{
 		dwSize:        uint32(unsafe.Sizeof(internetPerConnOptionList{})),
 		dwOptionCount: uint32(len(options)),
-		pOptions:      uintptr(unsafe.Pointer(&options[0])),
+		pOptions:      &options[0],
 	}
+	pinner.Pin(&list)
 	bufLen := list.dwSize
 	r0, _, err := syscall.SyscallN(
 		procInternetQueryOptW.Addr(),
@@ -99,11 +116,21 @@ func (osWininetStore) Query() (wininetState, error) {
 }
 
 func (osWininetStore) Apply(st wininetState) error {
+	if err := ensureWininetProcs(); err != nil {
+		return err
+	}
 	serverU16 := windows.StringToUTF16(st.ProxyServer)
 	bypassU16 := windows.StringToUTF16(st.ProxyBypass)
 	autoURLU16 := windows.StringToUTF16(st.AutoConfigURL)
+	options := new([4]internetPerConnOption)
 
-	var options [4]internetPerConnOption
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	pinner.Pin(&serverU16[0])
+	pinner.Pin(&bypassU16[0])
+	pinner.Pin(&autoURLU16[0])
+	pinner.Pin(&options[0])
+
 	options[0].dwOption = internetPerConnFlags
 	*(*uint32)(unsafe.Pointer(&options[0].value)) = st.Flags
 
@@ -119,13 +146,18 @@ func (osWininetStore) Apply(st wininetState) error {
 	list := internetPerConnOptionList{
 		dwSize:        uint32(unsafe.Sizeof(internetPerConnOptionList{})),
 		dwOptionCount: uint32(len(options)),
-		pOptions:      uintptr(unsafe.Pointer(&options[0])),
+		pOptions:      &options[0],
 	}
-	err := internetSetOpt(internetOptionPerConnectionOption, uintptr(unsafe.Pointer(&list)), uintptr(list.dwSize))
-	runtime.KeepAlive(serverU16)
-	runtime.KeepAlive(bypassU16)
-	runtime.KeepAlive(autoURLU16)
-	if err != nil {
+	pinner.Pin(&list)
+
+	r0, _, err := syscall.SyscallN(
+		procInternetSetOptW.Addr(),
+		0,
+		internetOptionPerConnectionOption,
+		uintptr(unsafe.Pointer(&list)),
+		uintptr(list.dwSize),
+	)
+	if r0 != 1 {
 		return os.NewSyscallError("InternetSetOptionW(PerConnectionOption)", err)
 	}
 	for _, item := range []struct {
@@ -136,17 +168,9 @@ func (osWininetStore) Apply(st wininetState) error {
 		{"InternetSetOptionW(ProxySettingsChanged)", internetOptionProxySettingsChanged},
 		{"InternetSetOptionW(Refresh)", internetOptionRefresh},
 	} {
-		if err := internetSetOpt(item.opt, 0, 0); err != nil {
-			return os.NewSyscallError(item.name, err)
+		if r, _, serr := syscall.SyscallN(procInternetSetOptW.Addr(), 0, item.opt, 0, 0); r != 1 {
+			return os.NewSyscallError(item.name, serr)
 		}
-	}
-	return nil
-}
-
-func internetSetOpt(option, buf, size uintptr) error {
-	r0, _, err := syscall.SyscallN(procInternetSetOptW.Addr(), 0, option, buf, size)
-	if r0 != 1 {
-		return err
 	}
 	return nil
 }

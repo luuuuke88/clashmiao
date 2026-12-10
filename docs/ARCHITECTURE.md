@@ -315,7 +315,7 @@ native 层依赖 `android/app/libs/libcore.aar`（由仓库内的 Go 模块 `ker
 4. 触发 `.github/workflows/kernel-build.yml` 在同一 commit SHA 产出五端产物并完成 `RunnerTests` / `ctypes` 冒烟，合并生成单一 `SHA256SUMS` 发布不可变 Release `libcore-v<sing-box 版本>-r<序号>`（`--latest=false`）；
 5. 更新单一 `LIBCORE_TAG`（`bin/fetch-libcore.sh`、`ci.yml`、`release.yml`）并把 6 条校验和追加至 `tools/kernel/libcore-checksums.txt`。
 
-回滚边界：回退版本时把 `LIBCORE_TAG` 指回目标旧版（例如旧二进制重编用 `tools/kernel/legacy/`）；**仅当原始订阅兼容旧内核时，切回旧版并重新拉取订阅（或重新导出）可正常恢复**；若订阅包含仅新版支持的协议/结构（如 `anytls` 或 WireGuard `endpoints`），旧内核无法解析，需切换兼容订阅或修复后发布新补丁包。
+回滚边界：回退版本时把 `LIBCORE_TAG` 指回目标旧版（例如旧二进制重编用 `tools/kernel/legacy/`）；**仅当原始订阅兼容旧内核，且旧版桌面库包含当前 Dart 绑定所需的全部 14 个导出符号（含 `freeString`，如 v1.14.x+ 桌面构建）时**，切回旧版并重新拉取订阅才可正常恢复；若回退至仅 13 符号的旧版（如 `libcore-v1.8.9-16k`）则必须同步回退客户端桌面绑定，否则应用初始化即失败；若订阅包含仅新版支持的协议/结构（如 `anytls` 或 WireGuard `endpoints`），旧内核也无法解析，需切换兼容订阅或修复后发布新补丁包。
 
 ### 桌面侧（FFI）
 
@@ -519,8 +519,8 @@ release 包经 R8 混淆：字段被改名，Gson 不带 keep 规则，`@Seriali
 ## 已知技术债
 
 - 生成物（slang 的 `lib/core/localization/gen/`、Pigeon 的三端 `*.g.*`）提交进了 git，fresh clone 不用先跑生成器（本仓库不用 build_runner，见 `bin/regen-i18n.sh`、`bin/regen-pigeon.sh`）。CI 目前不校验生成物与源文件是否一致，后续可加一步「重新生成后 diff 为空」。
-- 发布用 libcore 的来源只有 GitHub Release tag。Android 的内核由 `kernel/` 经 `tools/kernel/build-android.sh` 构建后手动挂到 GitHub Release tag；iOS 的内核由 CI 的 `kernel-apple` job 从同一份 `kernel/` 构建，产物挂到 iOS 的 tag；桌面仍用旧 tag 的外部构建产物，CI / release flow 通过 `bin/fetch-libcore.sh` 解耦。桌面门面（cgo 导出）见 `docs/superpowers/specs/2026-11-03-apple-desktop-kernel-design.md` §5。
+- 发布用 libcore 的来源只有 GitHub Release tag。五端（Android `libcore.aar`、iOS `Libcore.xcframework.zip`、macOS `libcore.dylib`、Windows `libcore.dll`、Linux `libcore.so`）均已收敛到同一源码、同 commit SHA 由 `.github/workflows/kernel-build.yml` 构建并绑定在单一不可变 `LIBCORE_TAG`；CI / release flow 统一通过 `bin/fetch-libcore.sh` 与 `tools/kernel/libcore-checksums.txt` 解耦校验。桌面门面（cgo 导出）见 `docs/superpowers/specs/2026-11-03-apple-desktop-kernel-design.md` §5。
 - 桌面内核加载失败目前只记日志，`coreLoadFailed` 告警路径未接通（见「`BoxService` 抽象」一节：失败发生在 `init()`，不在工厂构造里）。
 - Windows / Linux 缺真机 connection smoke：CI 默认只 gate 编译 + libcore 打包 + 符号检查，真流量 smoke job 需要 `ENABLE_SMOKE` 开关和测试订阅 secret 才会跑。
 - 原生层的内核真实调用（Android / iOS 的启动、重载、手选）与各条 EventChannel 的推送仍主要靠真机验证；iOS 扩展在真机上的内存余量、Wi-Fi ↔ 蜂窝切换行为、NE 状态时序是否与 `CoordinatorCore` 的假设一致，见 `docs/superpowers/research/2026-10-20-ios-device-smoke.md`。
-- 桌面的连接生命周期是降级契约（见「桌面：降级契约」）：FFI 调用移出 UI isolate 尚未完成。
+- 桌面端耗时 FFI 调用（如 `buildRuntimeConfig`/`start`/`stop`/`restart` 等）已通过 `Isolate.run` 异步执行，状态推送与命令订阅已走 `ReceivePort`；进程内与网络切换时的多服务系统代理恢复机制已在 `sysproxy` 单测及 macOS 实机验证中覆盖。

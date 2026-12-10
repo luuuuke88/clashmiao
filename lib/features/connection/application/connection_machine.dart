@@ -752,7 +752,9 @@ class ConnectionMachine {
           snap.source == DesiredSource.app &&
           reason == RequestReason.userDisconnect) {
         once(SideEffectKind.hapticMedium);
-        once(SideEffectKind.clearSystemProxyDirty);
+        if (snap.lastFailure?.seq != snap.appliedSeq) {
+          once(SideEffectKind.clearSystemProxyDirty);
+        }
       }
       w._startedAt = null;
       w._attached = false;

@@ -41,21 +41,46 @@ final boxLogStreamProvider = StreamProvider.autoDispose<List<String>>((
   // yield 处停止"这套 async* 内建机制救不了这种情况，必须显式检查。
   var disposed = false;
   ref.onDispose(() => disposed = true);
-  // 第一帧立即 yield 当前内容（若有），之后每 1.5s 重读
-  String? prev;
+  // 第一帧立即 yield 当前尾部内容（若有），之后每 1.5s 按文件元数据与尾部窗口增量检测。
+  const maxTailBytes = 256 * 1024;
+  int? lastLen;
+  DateTime? lastMod;
+  var hadFile = false;
   while (true) {
     if (disposed) return;
     if (await logFile.exists()) {
-      final content = await logFile.readAsString();
-      if (content != prev) {
-        prev = content;
-        // 只保留最后 500 行，避免 UI 卡死
-        final lines = const LineSplitter().convert(content);
+      final stat = await logFile.stat();
+      if (!hadFile || stat.size != lastLen || stat.modified != lastMod) {
+        hadFile = true;
+        lastLen = stat.size;
+        lastMod = stat.modified;
+        final tail = await _readLogTail(logFile, stat.size, maxTailBytes);
+        final lines = const LineSplitter().convert(tail);
         yield lines.length > 500 ? lines.sublist(lines.length - 500) : lines;
       }
-    } else {
+    } else if (hadFile || lastLen == null) {
+      hadFile = false;
+      lastLen = 0;
+      lastMod = null;
       yield const [];
     }
     await Future<void>.delayed(const Duration(milliseconds: 1500));
   }
 });
+
+Future<String> _readLogTail(File file, int size, int maxBytes) async {
+  if (size <= 0) return '';
+  final raf = await file.open();
+  try {
+    final skipFirstPartialLine = size > maxBytes;
+    final offset = skipFirstPartialLine ? size - maxBytes : 0;
+    await raf.setPosition(offset);
+    final bytes = await raf.read(size - offset);
+    final text = utf8.decode(bytes, allowMalformed: true);
+    if (!skipFirstPartialLine) return text;
+    final nl = text.indexOf('\n');
+    return nl >= 0 ? text.substring(nl + 1) : text;
+  } finally {
+    await raf.close();
+  }
+}

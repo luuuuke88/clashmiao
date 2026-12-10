@@ -186,6 +186,9 @@ func (p *platformAdapter) FindConnectionOwner(ipProtocol int32, sourceAddress st
 	if err := json.Unmarshal([]byte(raw), &o); err != nil {
 		return nil, errors.New("find owner: bad json: " + err.Error())
 	}
+	if o.UID < 0 {
+		return fallbackFindConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
+	}
 	owner := &libbox.ConnectionOwner{UserId: o.UID}
 	owner.SetAndroidPackageNames(newStringIterator(o.Packages))
 	return owner, nil

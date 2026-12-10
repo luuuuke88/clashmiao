@@ -42,8 +42,20 @@ default_from() { # <var>
 }
 
 wf="$ROOT/.github/workflows/ci.yml $ROOT/.github/workflows/release.yml"
-# shellcheck disable=SC2086
-main_tags="$( { tags_from LIBCORE_TAG $wf; default_from LIBCORE_TAG; } | sort -u )"
+ci_tags="$(tags_from LIBCORE_TAG "$ROOT/.github/workflows/ci.yml" | sort -u)"
+rel_tags="$(tags_from LIBCORE_TAG "$ROOT/.github/workflows/release.yml" | sort -u)"
+fetch_tags="$(default_from LIBCORE_TAG | sort -u)"
+
+for src in "ci.yml:$ci_tags" "release.yml:$rel_tags" "fetch-libcore.sh:$fetch_tags"; do
+  src_name="${src%%:*}"
+  src_vals="${src#*:}"
+  cnt="$(printf '%s\n' "$src_vals" | grep -c . || true)"
+  if [ "$cnt" -ne 1 ]; then
+    fail "${src_name} 必须恰好定义 1 个 LIBCORE_TAG（当前：${cnt}）"
+  fi
+done
+
+main_tags="$( { printf '%s\n' "$ci_tags"; printf '%s\n' "$rel_tags"; printf '%s\n' "$fetch_tags"; } | grep -v '^$' | sort -u )"
 
 # 所有字面出现的 tag（grep -o，去重；去掉行尾可能粘上的 . 与 -）
 # shellcheck disable=SC2086

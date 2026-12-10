@@ -65,6 +65,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_ENDSESSION:
+      if (wparam == TRUE) {
+        if (HMODULE mod = ::GetModuleHandleW(L"libcore.dll")) {
+          using StopFn = char* (*)();
+          using FreeFn = void (*)(char*);
+          auto stop_fn = reinterpret_cast<StopFn>(::GetProcAddress(mod, "stop"));
+          auto free_fn = reinterpret_cast<FreeFn>(::GetProcAddress(mod, "freeString"));
+          if (stop_fn != nullptr && free_fn != nullptr) {
+            free_fn(stop_fn());
+          }
+        }
+      }
+      break;
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

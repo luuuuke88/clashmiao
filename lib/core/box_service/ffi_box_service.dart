@@ -414,11 +414,16 @@ class FFIBoxService implements BoxService, DisposableBoxService {
           return BoxStats.empty;
         });
 
-    final err = _takeAndFree(
-      _freeString,
-      () => _startCommandClient(1, receiver.sendPort.nativePort),
-    );
-    if (err.isNotEmpty) throw Exception('watchStats failed: $err');
+    try {
+      final err = _takeAndFree(
+        _freeString,
+        () => _startCommandClient(1, receiver.sendPort.nativePort),
+      );
+      if (err.isNotEmpty) throw Exception('watchStats failed: $err');
+    } catch (e) {
+      receiver.close();
+      rethrow;
+    }
 
     return _statsStream = stream;
   }

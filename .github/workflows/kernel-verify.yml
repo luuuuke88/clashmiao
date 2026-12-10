@@ -38,6 +38,10 @@ jobs:
         run: |
           tools/kernel/check-release-gates.test.sh
           tools/kernel/check-release-gates.sh
+      - name: LIBCORE_TAG 唯一性与校验和门禁
+        run: |
+          tools/kernel/check-libcore-checksums.sh
+          bin/fetch-libcore.test.sh
       - name: 测试里不得用 time.Sleep
         run: tools/kernel/check-no-sleep.sh
       - name: 名称守卫（自测 + 真扫描 + 提交信息）

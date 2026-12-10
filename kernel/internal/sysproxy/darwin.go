@@ -27,7 +27,8 @@ type darwinServiceState struct {
 }
 
 type darwinSnapshot struct {
-	Services []darwinServiceState
+	InitialDefault string
+	Services       []darwinServiceState
 }
 
 type darwinDriver struct {
@@ -40,37 +41,34 @@ func (d darwinDriver) Capture(ctx context.Context) (*Snapshot, error) {
 		return nil, fmt.Errorf("sysproxy darwin list services: %w", err)
 	}
 	var enabledServices []string
-	enabledSet := make(map[string]bool)
 	for _, line := range cleanLines(raw) {
 		// networksetup 首行说明带星号，以及以 "*" 开头的已禁用服务一律跳过
 		if strings.HasPrefix(line, "An asterisk (") || strings.HasPrefix(line, "*") {
 			continue
 		}
 		enabledServices = append(enabledServices, line)
-		enabledSet[line] = true
 	}
 
-	// 仅捕获默认路由绑定的网络服务（与 sing-box 实际改写范围一致），解析不到时回退全量服务
-	targetServices := enabledServices
-	if defSvc := d.defaultRouteService(ctx); defSvc != "" && enabledSet[defSvc] {
-		targetServices = []string{defSvc}
-	}
-
+	initDefault := d.defaultRouteService(ctx)
+	// 快照所有已启用服务，防止运行期间切网后新切换的服务原配置丢失；任何查询失败均阻断接管
 	var services []darwinServiceState
-	for _, line := range targetServices {
+	for _, line := range enabledServices {
 		webRaw, err := d.r.Run(ctx, "networksetup", "-getwebproxy", line)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("sysproxy darwin webproxy(%s): %w", line, err)
 		}
 		secRaw, err := d.r.Run(ctx, "networksetup", "-getsecurewebproxy", line)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("sysproxy darwin securewebproxy(%s): %w", line, err)
 		}
 		socksRaw, err := d.r.Run(ctx, "networksetup", "-getsocksfirewallproxy", line)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("sysproxy darwin socksproxy(%s): %w", line, err)
 		}
-		autoRaw, _ := d.r.Run(ctx, "networksetup", "-getautoproxyurl", line)
+		autoRaw, err := d.r.Run(ctx, "networksetup", "-getautoproxyurl", line)
+		if err != nil {
+			return nil, fmt.Errorf("sysproxy darwin autoproxy(%s): %w", line, err)
+		}
 
 		services = append(services, darwinServiceState{
 			Name:   line,
@@ -80,7 +78,13 @@ func (d darwinDriver) Capture(ctx context.Context) (*Snapshot, error) {
 			Auto:   parseDarwinAuto(autoRaw),
 		})
 	}
-	return &Snapshot{GOOS: "darwin", Darwin: &darwinSnapshot{Services: services}}, nil
+	return &Snapshot{
+		GOOS: "darwin",
+		Darwin: &darwinSnapshot{
+			InitialDefault: initDefault,
+			Services:       services,
+		},
+	}, nil
 }
 
 func (d darwinDriver) defaultRouteService(ctx context.Context) string {
@@ -128,15 +132,34 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 	if s.Darwin == nil {
 		return nil
 	}
+	curDefault := d.defaultRouteService(ctx)
+	noHint := s.Darwin.InitialDefault == "" && curDefault == "" && s.TargetPort <= 0
 	var errs []error
 	for _, svc := range s.Darwin.Services {
+		touched := noHint ||
+			svc.Name == s.Darwin.InitialDefault ||
+			(curDefault != "" && svc.Name == curDefault) ||
+			d.serviceMatchesTarget(ctx, svc.Name, s.TargetHost, s.TargetPort)
+		if !touched {
+			continue
+		}
 		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setwebproxy", "-setwebproxystate", svc.Web))
 		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setsecurewebproxy", "-setsecurewebproxystate", svc.Secure))
 		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setsocksfirewallproxy", "-setsocksfirewallproxystate", svc.SOCKS))
-		if svc.Auto.Enabled && svc.Auto.URL != "" {
+		if svc.Auto.URL != "" {
 			if _, err := d.r.Run(ctx, "networksetup", "-setautoproxyurl", svc.Name, svc.Auto.URL); err != nil {
 				errs = append(errs, err)
-			} else if _, err := d.r.Run(ctx, "networksetup", "-setautoproxystate", svc.Name, "on"); err != nil {
+			} else {
+				state := "off"
+				if svc.Auto.Enabled {
+					state = "on"
+				}
+				if _, err := d.r.Run(ctx, "networksetup", "-setautoproxystate", svc.Name, state); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		} else if svc.Auto.Enabled {
+			if _, err := d.r.Run(ctx, "networksetup", "-setautoproxystate", svc.Name, "on"); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -144,17 +167,47 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 	return joinErrors(errs)
 }
 
+func (d darwinDriver) serviceMatchesTarget(ctx context.Context, svcName, targetHost string, targetPort int) bool {
+	if targetPort <= 0 {
+		return false
+	}
+	portStr := strconv.Itoa(targetPort)
+	for _, cmd := range []string{"-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"} {
+		raw, err := d.r.Run(ctx, "networksetup", cmd, svcName)
+		if err != nil {
+			continue
+		}
+		ep := parseDarwinEndpoint(raw)
+		if ep.Port == portStr && isSelfProxyHost(ep.Server, targetHost) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSelfProxyHost(server, targetHost string) bool {
+	s := strings.TrimSpace(server)
+	if s == "" {
+		return false
+	}
+	if targetHost != "" && strings.EqualFold(s, targetHost) {
+		return true
+	}
+	return s == "127.0.0.1" || s == "::1" || strings.EqualFold(s, "localhost")
+}
+
 func (d darwinDriver) restoreEndpoint(ctx context.Context, svc, setCmd, stateCmd string, ep darwinEndpoint) error {
-	if ep.Enabled && ep.Server != "" && validPort(ep.Port) {
+	// 即使原代理处于关闭状态，只要原先填过地址和端口也要一并写回，避免停用预设里的地址被覆盖丢失。
+	if ep.Server != "" && validPort(ep.Port) {
 		if _, err := d.r.Run(ctx, "networksetup", setCmd, svc, ep.Server, ep.Port); err != nil {
 			return err
 		}
-		if _, err := d.r.Run(ctx, "networksetup", stateCmd, svc, "on"); err != nil {
-			return err
-		}
-		return nil
 	}
-	if _, err := d.r.Run(ctx, "networksetup", stateCmd, svc, "off"); err != nil {
+	state := "off"
+	if ep.Enabled && ep.Server != "" && validPort(ep.Port) {
+		state = "on"
+	}
+	if _, err := d.r.Run(ctx, "networksetup", stateCmd, svc, state); err != nil {
 		return err
 	}
 	return nil

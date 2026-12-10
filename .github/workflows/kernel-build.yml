@@ -89,7 +89,7 @@ jobs:
       - name: Smoke test candidate libcore.so via ctypes FFI
         run: |
           python3 - <<'PY'
-          import ctypes, os, tempfile
+          import ctypes, json, os, tempfile
 
           lib_path = os.path.join(os.environ["RUNNER_TEMP"], "kernel", "libcore.so")
           lib = ctypes.CDLL(lib_path)
@@ -121,6 +121,10 @@ jobs:
               assert err == "", f"parse failed: {err}"
               cfg = take(lib.generateConfig(out_cfg.encode()))
               assert not cfg.startswith("error"), f"generateConfig failed: {cfg}"
+              parsed = json.loads(cfg)
+              assert isinstance(parsed, dict), "generateConfig did not return a JSON object"
+              tags = [o.get("tag") for o in parsed.get("outbounds", []) if isinstance(o, dict)]
+              assert "node-1" in tags, f"node-1 missing in outbounds: {tags}"
               print("libcore.so FFI smoke OK")
           PY
       - uses: actions/upload-artifact@v7

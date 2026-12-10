@@ -207,8 +207,12 @@ class EmulatedKernelPort implements KernelPort {
       _needsTeardown = true;
     }
     if (_proxyRestorePending && request.desired == Desired.off) {
-      // 上次内核虽已停但系统代理恢复失败：再次断开需重新调原生 stop() 补还代理。
+      // 上次内核虽已停但系统代理恢复失败：必须在推出新 seq 首帧前进入 stopping，
+      // 避免携带新 seq + 旧 stopped 状态让状态机/控制器提前结单误清脏标记。
       _needsTeardown = true;
+      if (_status == KernelStatus.stopped) {
+        _status = KernelStatus.stopping;
+      }
     }
     _commit();
     _scheduleDrive();

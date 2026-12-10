@@ -27,8 +27,9 @@ type darwinServiceState struct {
 }
 
 type darwinSnapshot struct {
-	InitialDefault string
-	Services       []darwinServiceState
+	InitialDefault  string
+	Services        []darwinServiceState
+	PendingServices map[string]bool
 }
 
 type darwinDriver struct {
@@ -81,8 +82,9 @@ func (d darwinDriver) Capture(ctx context.Context) (*Snapshot, error) {
 	return &Snapshot{
 		GOOS: "darwin",
 		Darwin: &darwinSnapshot{
-			InitialDefault: initDefault,
-			Services:       services,
+			InitialDefault:  initDefault,
+			Services:        services,
+			PendingServices: make(map[string]bool),
 		},
 	}, nil
 }
@@ -132,11 +134,15 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 	if s.Darwin == nil {
 		return nil
 	}
+	if s.Darwin.PendingServices == nil {
+		s.Darwin.PendingServices = make(map[string]bool)
+	}
 	curDefault := d.defaultRouteService(ctx)
 	noHint := s.Darwin.InitialDefault == "" && curDefault == "" && len(s.Targets) == 0
 	var errs []error
 	for _, svc := range s.Darwin.Services {
-		touched := noHint ||
+		touched := s.Darwin.PendingServices[svc.Name] ||
+			noHint ||
 			svc.Name == s.Darwin.InitialDefault ||
 			(curDefault != "" && svc.Name == curDefault)
 		if !touched && len(s.Targets) > 0 {
@@ -151,25 +157,33 @@ func (d darwinDriver) Restore(ctx context.Context, s *Snapshot) error {
 		if !touched {
 			continue
 		}
-		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setwebproxy", "-setwebproxystate", svc.Web))
-		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setsecurewebproxy", "-setsecurewebproxystate", svc.Secure))
-		errs = append(errs, d.restoreEndpoint(ctx, svc.Name, "-setsocksfirewallproxy", "-setsocksfirewallproxystate", svc.SOCKS))
+		// 一旦判定服务被接管，记住该服务直到全部端点写回成功，避免部分写回抹去目标特征后重试漏还。
+		s.Darwin.PendingServices[svc.Name] = true
+		var svcErrs []error
+		svcErrs = append(svcErrs, d.restoreEndpoint(ctx, svc.Name, "-setwebproxy", "-setwebproxystate", svc.Web))
+		svcErrs = append(svcErrs, d.restoreEndpoint(ctx, svc.Name, "-setsecurewebproxy", "-setsecurewebproxystate", svc.Secure))
+		svcErrs = append(svcErrs, d.restoreEndpoint(ctx, svc.Name, "-setsocksfirewallproxy", "-setsocksfirewallproxystate", svc.SOCKS))
 		if svc.Auto.URL != "" {
 			if _, err := d.r.Run(ctx, "networksetup", "-setautoproxyurl", svc.Name, svc.Auto.URL); err != nil {
-				errs = append(errs, err)
+				svcErrs = append(svcErrs, err)
 			} else {
 				state := "off"
 				if svc.Auto.Enabled {
 					state = "on"
 				}
 				if _, err := d.r.Run(ctx, "networksetup", "-setautoproxystate", svc.Name, state); err != nil {
-					errs = append(errs, err)
+					svcErrs = append(svcErrs, err)
 				}
 			}
 		} else if svc.Auto.Enabled {
 			if _, err := d.r.Run(ctx, "networksetup", "-setautoproxystate", svc.Name, "on"); err != nil {
-				errs = append(errs, err)
+				svcErrs = append(svcErrs, err)
 			}
+		}
+		if svcErr := joinErrors(svcErrs); svcErr != nil {
+			errs = append(errs, svcErr)
+		} else {
+			delete(s.Darwin.PendingServices, svc.Name)
 		}
 	}
 	return joinErrors(errs)

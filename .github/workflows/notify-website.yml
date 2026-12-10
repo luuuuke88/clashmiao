@@ -27,15 +27,16 @@ jobs:
         run: |
           TAG="${INPUT_TAG:-$EVENT_TAG}"
           if [ -z "$TAG" ]; then
-            TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
+            TAG="$(
+              gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName' |
+                grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true
+            )"
           fi
-          [ -n "$TAG" ] || { echo "::error::未能确定目标 Release tag"; exit 1; }
-          case "$TAG" in
-            *-rehearsal*)
-              echo "::notice::${TAG} 为排练 tag，跳过官网通知。"
-              exit 0
-              ;;
-          esac
+          [ -n "$TAG" ] || { echo "::notice::未找到已公开的客户端稳定版 Release（vX.Y.Z），跳过官网通知。"; exit 0; }
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::${TAG} 不是客户端稳定版（vX.Y.Z，例如同仓库内核 libcore-v* 或预发布版本），跳过官网通知。"
+            exit 0
+          fi
           if ! STATE="$(gh release view "$TAG" --json isDraft,isPrerelease \
             -q '"draft=\(.isDraft) prerelease=\(.isPrerelease)"')"; then
             echo "::error::无法读取 Release ${TAG} 状态"

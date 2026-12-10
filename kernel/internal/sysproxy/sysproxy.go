@@ -54,9 +54,10 @@ type Guard struct {
 	linuxUID      int
 	linuxSudoUser string
 
-	mu       sync.Mutex
-	snapshot *Snapshot
-	targets  []ProxyTarget
+	mu        sync.Mutex
+	restoreMu sync.Mutex
+	snapshot  *Snapshot
+	targets   []ProxyTarget
 }
 
 // NewGuard 使用指定平台名与命令执行器构造 Guard。
@@ -172,8 +173,11 @@ func (g *Guard) BeforeStartWithTarget(ctx context.Context, setSystemProxy bool, 
 	return nil
 }
 
-// RestoreOnStop 在服务停止或异常退出清理时恢复启动前系统代理状态（成功恢复后才清空快照，便于失败重试）。
+// RestoreOnStop 在服务停止或异常退出清理时恢复启动前系统代理状态（串行保护，且仅在成功恢复后清空快照）。
 func (g *Guard) RestoreOnStop(ctx context.Context) error {
+	g.restoreMu.Lock()
+	defer g.restoreMu.Unlock()
+
 	g.mu.Lock()
 	snap := g.snapshot
 	g.mu.Unlock()

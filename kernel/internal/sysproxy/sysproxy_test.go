@@ -627,3 +627,85 @@ func TestLinuxSudoUserWrapsCommandsAndBareRootFails(t *testing.T) {
 		t.Fatalf("expected su wrapped gsettings restore, got:\n%s", joined)
 	}
 }
+
+func TestDarwinPartialWriteFailureRetriesRememberedService(t *testing.T) {
+	// 场景：Wi-Fi -> Ethernet -> Wi-Fi 后恢复时，第一次把 Ethernet 的地址写回并抹掉了 12080 特征，
+	// 随后 -setsocksfirewallproxystate Ethernet off 报错。第二次重试时，Ethernet 即使已经没有 12080
+	// 也必须因为 PendingServices 记忆而被重新完整恢复并最终成功关闭 SOCKS、清空快照。
+	state := map[string]map[string]string{
+		"Wi-Fi": {
+			"web":    "Enabled: No\nServer: \nPort: 0\n",
+			"secure": "Enabled: No\nServer: \nPort: 0\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+		"Ethernet": {
+			"web":    "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"secure": "Enabled: Yes\nServer: 10.0.0.5\nPort: 8080\n",
+			"socks":  "Enabled: No\nServer: \nPort: 0\n",
+			"auto":   "URL: (null)\nEnabled: No\n",
+		},
+	}
+
+	failSocksOff := true
+	socksOffCount := 0
+	r := &fakeRunner{
+		handler: func(name string, args []string) (string, error) {
+			if name == "route" {
+				return "interface: en0\n", nil
+			}
+			switch args[0] {
+			case "-listallnetworkservices":
+				return "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet\n", nil
+			case "-listallhardwareports":
+				return "Hardware Port: Wi-Fi\nDevice: en0\n\nHardware Port: Ethernet\nDevice: en1\n", nil
+			case "-getwebproxy":
+				return state[args[1]]["web"], nil
+			case "-getsecurewebproxy":
+				return state[args[1]]["secure"], nil
+			case "-getsocksfirewallproxy":
+				return state[args[1]]["socks"], nil
+			case "-getautoproxyurl":
+				return state[args[1]]["auto"], nil
+			case "-setwebproxy":
+				// 写回企业代理后，12080 特征已经被擦除
+				state[args[1]]["web"] = "Enabled: No\nServer: " + args[2] + "\nPort: " + args[3] + "\n"
+			case "-setsocksfirewallproxystate":
+				if args[1] == "Ethernet" {
+					socksOffCount++
+					if failSocksOff {
+						return "", errors.New("socks state locked")
+					}
+					state["Ethernet"]["socks"] = "Enabled: No\nServer: \nPort: 0\n"
+				}
+			}
+			return "", nil
+		},
+	}
+
+	g := NewGuard("darwin", r)
+	if err := g.BeforeStartWithTarget(context.Background(), true, "127.0.0.1", 12080); err != nil {
+		t.Fatalf("BeforeStartWithTarget: %v", err)
+	}
+	// 运行期间曾切换并接管 Ethernet，随后切回 Wi-Fi
+	state["Ethernet"]["web"] = "Enabled: No\nServer: 127.0.0.1\nPort: 12080\n"
+
+	if err := g.RestoreOnStop(context.Background()); err == nil {
+		t.Fatal("expected first RestoreOnStop to fail on Ethernet socks state")
+	}
+
+	failSocksOff = false
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("retry RestoreOnStop: %v", err)
+	}
+	if socksOffCount != 2 {
+		t.Fatalf("expected Ethernet socks off retried even after 12080 erased, got %d calls", socksOffCount)
+	}
+	// 快照已清空，第三次应为 no-op
+	if err := g.RestoreOnStop(context.Background()); err != nil {
+		t.Fatalf("idempotent RestoreOnStop: %v", err)
+	}
+	if socksOffCount != 2 {
+		t.Fatalf("expected no duplicate socks off after snapshot cleared, got %d", socksOffCount)
+	}
+}

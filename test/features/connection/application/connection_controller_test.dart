@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:clashmiao/core/box_service/box_providers.dart';
+import 'package:clashmiao/core/box_service/emulated_kernel_port.dart';
 import 'package:clashmiao/core/box_service/kernel_port.dart';
+import 'package:clashmiao/core/box_service/model/box_alert.dart';
+import 'package:clashmiao/core/box_service/model/box_status.dart';
 import 'package:clashmiao/core/box_service/model/outbound.dart';
 import 'package:clashmiao/core/box_service/kernel_port_provider.dart';
 import 'package:clashmiao/core/haptic/haptic_service.dart';
@@ -27,9 +30,11 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/legacy.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../_fakes/fake_kernel_port.dart';
+import '../../../support/fake_box_service.dart';
 import '../../../support/profile_store_support.dart';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -2507,4 +2512,152 @@ void main() {
       expect(out, [const RequestInterrupted()]);
     });
   });
+
+  group('EmulatedKernelPort 代理恢复重试集成', () {
+    test('stop 抛代理恢复错后，第二次 disconnect 等待原生 stop 返回且失败保留脏标记', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final seeded = await seededProfileStore(prefs, const [
+        ProfileEntity(
+          id: 'p1',
+          name: 'P-p1',
+          url: 'https://example.invalid/p1',
+          active: true,
+        ),
+      ]);
+      fakeAsync((fa) {
+        final fakeZoneStore = ProfileStore(
+          prefs: prefs,
+          configDir: seeded.configDir,
+        );
+        final box = _RetryStopBox();
+        final ePort = EmulatedKernelPort(
+          box,
+          epochGenerator: () => 'desktop-test',
+        );
+        final clk = fa.getClock(DateTime.utc(2026, 1, 1, 12));
+        final container = ProviderContainer(
+          overrides: [
+            liveGroupsProvider.overrideWith((_) => const Stream.empty()),
+            sharedPreferencesProvider.overrideWith((_) => Future.value(prefs)),
+            profileStoreProvider.overrideWith(
+              (_) => Future.value(fakeZoneStore),
+            ),
+            kernelPortProvider.overrideWithValue(ePort),
+            connectionClockProvider.overrideWithValue(clk.now),
+            isDesktopPlatformProvider.overrideWithValue(true),
+            connectionLauncherProvider.overrideWith(
+              (ref) => _FakeLauncher(ref),
+            ),
+            hapticServiceProvider.overrideWith((ref) => _FakeHaptic(ref)),
+            storeReviewServiceProvider.overrideWith((ref) => _FakeReview(ref)),
+            fatalFailureReporterProvider.overrideWithValue((_) {}),
+            egressProbeFetchProvider.overrideWithValue(
+              () => Completer<EgressIpResult>().future,
+            ),
+            activeProfileProvider.overrideWith(
+              (ref) async => const ProfileEntity(
+                id: 'p1',
+                name: 'P-p1',
+                url: 'https://example.invalid/p1',
+                active: true,
+              ),
+            ),
+          ],
+        );
+
+        container.read(sharedPreferencesProvider);
+        container.read(profileStoreProvider);
+        fa.flushMicrotasks();
+        container.read(activeProfileProvider);
+        fa.flushMicrotasks();
+        container.listen(connectionControllerProvider, (_, _) {});
+        final ctl = container.read(connectionControllerProvider.notifier);
+        fa.flushMicrotasks();
+
+        // 1. 先连接成功（系统代理脏标记已置起）。
+        late RequestOutcome connectOutcome;
+        ctl.connect().then((o) => connectOutcome = o);
+        fa.flushMicrotasks();
+        expect(connectOutcome, const RequestSucceeded());
+        expect(prefs.getBool(kSystemProxyDirtyKey), isTrue);
+
+        // 2. 首次断开：内核推 BoxStopped 后 stop() 抛出系统代理恢复失败。
+        box.stopBehavior = () async {
+          box.status.add(const BoxStopped());
+          throw Exception('sysproxy restore locked #1');
+        };
+        late RequestOutcome firstOff;
+        ctl.disconnect().then((o) => firstOff = o);
+        fa.flushMicrotasks();
+        expect(firstOff, isA<RequestFailed>());
+        expect(prefs.getBool(kSystemProxyDirtyKey), isTrue);
+
+        // 3. 第二次断开：原生 stop() 悬停期间，Future 不能提前完成且脏标记必须保持。
+        final retryGate = Completer<void>();
+        box.stopBehavior = () async {
+          await retryGate.future;
+          throw Exception('sysproxy restore locked #2');
+        };
+        RequestOutcome? secondOff;
+        ctl.disconnect().then((o) => secondOff = o);
+        fa.flushMicrotasks();
+        expect(box.stopCalls, 2);
+        expect(secondOff, isNull);
+        expect(prefs.getBool(kSystemProxyDirtyKey), isTrue);
+
+        // 第二次恢复依旧失败：返回 RequestFailed，脏标记仍不清除。
+        retryGate.complete();
+        fa.flushMicrotasks();
+        expect(secondOff, isA<RequestFailed>());
+        expect(prefs.getBool(kSystemProxyDirtyKey), isTrue);
+
+        // 4. 第三次断开重试成功：返回 RequestSucceeded，此时才清除系统代理脏标记。
+        box.stopBehavior = () async {};
+        RequestOutcome? thirdOff;
+        ctl.disconnect().then((o) => thirdOff = o);
+        fa.flushMicrotasks();
+        expect(box.stopCalls, 3);
+        expect(thirdOff, const RequestSucceeded());
+        expect(prefs.getBool(kSystemProxyDirtyKey), isNull);
+
+        container.dispose();
+        unawaited(ePort.dispose());
+        unawaited(box.close());
+        fa.flushMicrotasks();
+      });
+    });
+  });
+}
+
+class _RetryStopBox extends FakeBoxService {
+  final BehaviorSubject<BoxStatus> status = BehaviorSubject.seeded(
+    const BoxStopped(),
+  );
+  final StreamController<BoxAlert> alerts = StreamController.broadcast();
+  int stopCalls = 0;
+  late Future<void> Function() stopBehavior;
+
+  @override
+  Stream<BoxStatus> watchStatus() => status.stream;
+  @override
+  Stream<BoxAlert> watchAlerts() => alerts.stream;
+  @override
+  Future<void> changeConfigOptions(String jsonOptions) async {}
+  @override
+  Future<void> start(String configPath, {String name = ''}) async {
+    status.add(const BoxStarting());
+    status.add(const BoxStarted());
+  }
+
+  @override
+  Future<void> stop() {
+    stopCalls++;
+    return stopBehavior();
+  }
+
+  Future<void> close() async {
+    await status.close();
+    await alerts.close();
+  }
 }

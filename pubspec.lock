@@ -5,26 +5,26 @@ packages:
     dependency: transitive
     description:
       name: _fe_analyzer_shared
-      sha256: "1c5591cc6f252d5f440d96ab87c03e43504be552a3fa49d7cb7563f04c51fb0a"
+      sha256: "382eb47d696a0c17fe583f2542aa5492e0d52573c817d9e3ad626a02844e5a4e"
       url: "https://pub.dev"
     source: hosted
-    version: "111.0.0"
+    version: "112.0.0"
   analyzer:
     dependency: "direct dev"
     description:
       name: analyzer
-      sha256: "6c39bd5486a310e56217bed7cb1691377959f31be4227e41750107db7e6dd55c"
+      sha256: "6efeb296e805e7e4b67d1685193ffb6a34eb39486b16bdfc8e38b31e59ccb946"
       url: "https://pub.dev"
     source: hosted
-    version: "14.7.0"
+    version: "14.8.0"
   android_file_picker:
     dependency: transitive
     description:
       name: android_file_picker
-      sha256: "1b741285ad9a1f1e095d2e4ce54c8f27b58029f9cb5f04f735273d98f1f1ed7c"
+      sha256: f7f2815a7da15596137b59ab398475d03d3f85f498b505432dce09fce0a942da
       url: "https://pub.dev"
     source: hosted
-    version: "2.4.0"
+    version: "2.4.1"
   app_links:
     dependency: "direct main"
     description:
@@ -125,10 +125,10 @@ packages:
     dependency: transitive
     description:
       name: cnativeapi
-      sha256: c43703998995e132b0656d2b8a95ed2bedc6b22ccee2c827bcdc075e0330e319
+      sha256: "7b613385dc74dac10025854848317b8eff61b933e407d2f2dd9cad9e0a43e879"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.10"
+    version: "0.6.3"
   code_assets:
     dependency: transitive
     description:
@@ -261,10 +261,10 @@ packages:
     dependency: "direct main"
     description:
       name: file_picker
-      sha256: "3716f87695a8247e6dcf739cf97e1189ff5a28c90abbbbae02622beb6e2a7412"
+      sha256: "97854995ab7735490bb57036332a65f035810141d370676ddec816fd361b2e38"
       url: "https://pub.dev"
     source: hosted
-    version: "13.6.1"
+    version: "13.6.3"
   file_picker_darwin:
     dependency: transitive
     description:
@@ -293,10 +293,10 @@ packages:
     dependency: transitive
     description:
       name: file_picker_web
-      sha256: "39ba9d00344b6bb4c08cc2d561287d7850a998ef6ee55b6b94e12ee6d4529f9c"
+      sha256: "8a1ed3d12401f10ec42a91a568b30207e7937a5a116956b83ba9301344c6da59"
       url: "https://pub.dev"
     source: hosted
-    version: "4.3.0"
+    version: "4.4.0"
   fixnum:
     dependency: transitive
     description:
@@ -372,10 +372,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_svg
-      sha256: "5b0dd02de78d110e4acaca042e3be80c9b2ec04c1f41a83ca39a717497c7e2d2"
+      sha256: "3122d9b4bca546250b635096913d35a5e7ffd646a71fc31f83460a74d6132ac8"
       url: "https://pub.dev"
     source: hosted
-    version: "2.5.1"
+    version: "2.6.0"
   flutter_test:
     dependency: "direct dev"
     description: flutter
@@ -411,10 +411,10 @@ packages:
     dependency: "direct main"
     description:
       name: go_router
-      sha256: b86ef3b76bdc2d22b8080d8e09218d22f636150b55eacf45dd203a94113b190a
+      sha256: e6a22be350fee0b36b17cbb9f786fec804d314b9187149353877a575ef25ef2c
       url: "https://pub.dev"
     source: hosted
-    version: "18.2.0"
+    version: "18.2.1"
   graphs:
     dependency: transitive
     description:
@@ -508,14 +508,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.0"
-  json_annotation:
-    dependency: transitive
-    description:
-      name: json_annotation
-      sha256: "2a743920d81b7910627f68ee2c9ac1fc0bfee32b9fc3403587d7c6791ca12f80"
-      url: "https://pub.dev"
-    source: hosted
-    version: "4.12.0"
   leak_tracker:
     dependency: transitive
     description:
@@ -616,10 +608,10 @@ packages:
     dependency: "direct main"
     description:
       name: mobile_scanner
-      sha256: "175c62fc813c2bd762757359a2088f8cbdb72020cf85d4cd27fc4d3fe59be058"
+      sha256: "6bd92deb23694c548139892cd061c5099898dbadfc95a507f69860317a71a6c6"
       url: "https://pub.dev"
     source: hosted
-    version: "7.5.0"
+    version: "7.5.1"
   native_toolchain_c:
     dependency: transitive
     description:
@@ -632,18 +624,18 @@ packages:
     dependency: transitive
     description:
       name: nativeapi
-      sha256: "118045bb549cb6fabad472a3a22a537e7310bbf20097350f5027808b4a5853ce"
+      sha256: "0b27c3f31b3e41ba4e2d5484df5e7c5fc53f5e4836698d2643a3e41edd851b04"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.10"
+    version: "0.6.3"
   nativeapi_flutter:
     dependency: transitive
     description:
       name: nativeapi_flutter
-      sha256: "357a405c69212f5157da1bd3be183a53c2b841d0de0eb51f4a3947913712aec4"
+      sha256: "6d2ffc61d0ccd02dd8f569954e1558ecd3287296baa39eb599fdb287e898fa34"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.10"
+    version: "0.6.3"
   objective_c:
     dependency: transitive
     description:
@@ -696,10 +688,10 @@ packages:
     dependency: "direct main"
     description:
       name: path_provider
-      sha256: a7f4874f987173da295a61c181b8ee71dab59b332a486b391babf26a1b884825
+      sha256: "0c96a414722bb63f2aa059adef62ff675bb019630b02d45813aedd09669fd413"
       url: "https://pub.dev"
     source: hosted
-    version: "2.1.6"
+    version: "2.1.7"
   path_provider_android:
     dependency: transitive
     description:
@@ -884,46 +876,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.28.0"
-  screen_retriever:
-    dependency: transitive
-    description:
-      name: screen_retriever
-      sha256: ace919117a7520c13a50a6259e60c4a0d4cbe98809468792a91b5c5adada2aa6
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.2"
-  screen_retriever_linux:
-    dependency: transitive
-    description:
-      name: screen_retriever_linux
-      sha256: "7b52006a5ceae1f3d5af7f77188c3290d6e7d8ded16d99809bea84967c65c257"
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.2"
-  screen_retriever_macos:
-    dependency: transitive
-    description:
-      name: screen_retriever_macos
-      sha256: a1489b99cce597c45a54b9aae1cd94c8d4705353b7e0bb2457a6e4de44e0ad8a
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.2"
-  screen_retriever_platform_interface:
-    dependency: transitive
-    description:
-      name: screen_retriever_platform_interface
-      sha256: "94a5535277510a63184ca178ce12a1449bc0b38618879aa1c18bf57369c5064a"
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.2"
-  screen_retriever_windows:
-    dependency: transitive
-    description:
-      name: screen_retriever_windows
-      sha256: dafc6922b0bfbf1d48cf3ccbf519b4fff47bdcb820da1728ea6db675fecc9324
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.2"
   sentry:
     dependency: transitive
     description:
@@ -1029,10 +981,10 @@ packages:
     dependency: "direct main"
     description:
       name: slang
-      sha256: "4dc638afbcbb95392dbad4ae1d89d8fac568a1a9651c0c546a28856d10438698"
+      sha256: b61123cf906837a2b99d0ad330ec7f4da1b64affb729ca5d3752d05cdd24ffc4
       url: "https://pub.dev"
     source: hosted
-    version: "4.19.3"
+    version: "4.19.4"
   slang_flutter:
     dependency: "direct main"
     description:
@@ -1101,10 +1053,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "2a122cbe059f8b610d3a5415f42e255b6c17b1f21eee1d960f31080237fb4f11"
+      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.12"
+    version: "0.7.14"
   toastification:
     dependency: "direct main"
     description:
@@ -1117,10 +1069,10 @@ packages:
     dependency: "direct main"
     description:
       name: tray_manager
-      sha256: "30c67f4f27a9b2ad56606b369b75256fd9ef25851b66788597d4df3fbbfa536a"
+      sha256: "56bb3987195cf1c9dfabe6db82da64d5a03cf6324a2a347b79d5052447fd53a7"
       url: "https://pub.dev"
     source: hosted
-    version: "0.8.3"
+    version: "0.9.2"
   typed_data:
     dependency: transitive
     description:
@@ -1285,10 +1237,10 @@ packages:
     dependency: "direct main"
     description:
       name: window_manager
-      sha256: "05c231fd7b23d2380f14c5cc10b7b93d60d4fa4a2fb4e0f032de27e44b5560e9"
+      sha256: e4e36bbe1b57afe04220c9cfe2c92d85004a47763ae0b6695b7a93ddb055f9b6
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.2"
+    version: "0.7.2"
   windows_file_picker:
     dependency: transitive
     description:
